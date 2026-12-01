@@ -1391,6 +1391,8 @@ async fn connected(
     tokio::pin!(keys);
     let mut keys_finished = false;
     let mut session_changes = client.subscribe_to_session_changes();
+    let queue_recovery = queued_sends::recover(client);
+    tokio::pin!(queue_recovery);
     if !selection.borrow().shutdown {
         sync.start().await;
     }
@@ -1507,6 +1509,7 @@ async fn connected(
                     }
                 }
                 changed = selection.changed() => { if changed.is_err() { break; } }
+                _ = &mut queue_recovery => anyhow::bail!("Send queue error stream ended"),
                 _ = &mut keys, if !keys_finished => keys_finished = true,
                 _ = &mut profile => {},
                 _ = &mut emoji => anyhow::bail!("Emoji update stream ended"),

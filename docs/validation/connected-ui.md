@@ -316,6 +316,10 @@ Failed sends offer Retry/Cancel without overlap. Active-upload cancellation prev
 its dependent send while later entries continue; uploaded bytes may remain. In-flight
 events may send before redaction, so warn that others can see them. Race sync/completion,
 storage failure, navigation, and shutdown; late results cannot change another pane.
+After a transient send failure, cancel the failed echo, reopen its room and queue another
+message. A successful sync should resume sending without pressing Retry. Repeat with
+the room closed during reconnect. A permanently rejected send should still require
+Retry or Cancel after sync resumes.
 Cancellation errors remain dismissible even after the echo disappears. Demo has no real queue.
 
 ### Multiple attachments

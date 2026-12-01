@@ -1,6 +1,52 @@
-//! Queue cancellation is separate from redacting an already sent event.
+//! Session-wide send queue recovery and cancellation of individual local echoes.
 use super::RuntimeOwned;
-use std::sync::Arc;
+use matrix_sdk::Client;
+use std::{collections::BTreeSet, sync::Arc};
+use tokio::sync::broadcast::error::RecvError;
+
+/// Subscribe immediately so errors from the first send are buffered before sync starts.
+pub(super) fn recover(client: &Client) -> impl Future<Output = ()> + '_ {
+    let queue = client.send_queue();
+    let mut errors = queue.subscribe_errors();
+    async move {
+        loop {
+            let mut rooms = BTreeSet::new();
+            let mut missed_errors = false;
+            let sync = client.wait_for_sync();
+            tokio::pin!(sync);
+            loop {
+                tokio::select! {
+                    () = &mut sync, if missed_errors || !rooms.is_empty() => break,
+                    result = errors.recv() => match result {
+                        Ok(error) if error.is_recoverable => { rooms.insert(error.room_id); }
+                        Ok(_) => {}
+                        Err(RecvError::Lagged(_)) => missed_errors = true,
+                        Err(RecvError::Closed) => return,
+                    }
+                }
+            }
+
+            if !queue.is_enabled() {
+                continue;
+            }
+            if missed_errors {
+                // A failed send may already have been cancelled. Its disabled room
+                // would be absent from the store's list of unsent requests.
+                // Re-enable existing queues without unwedging individual requests.
+                queue.set_enabled(true).await;
+            } else {
+                for id in rooms {
+                    if let Some(room) = client.get_room(&id) {
+                        let queue = room.send_queue();
+                        if !queue.is_enabled() {
+                            queue.set_enabled(true);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct CancelSend {
@@ -199,6 +245,49 @@ mod tests {
             );
         }
     }
+    #[tokio::test]
+    async fn healthy_sync_resumes_the_queue_after_the_failed_send_is_cancelled() {
+        let (server, client, timeline) = fixture().await;
+        let failure = Mock::given(method("PUT"))
+            .and(path_regex(".*/send/.*"))
+            .respond_with(ResponseTemplate::new(503).set_body_json(json!({
+                "errcode": "M_UNKNOWN", "error": "temporarily unavailable"
+            })))
+            .mount_as_scoped(&server)
+            .await;
+        let recovery = recover(&client);
+        let scenario = async {
+            let mut failures = client.send_queue().subscribe_errors();
+            client.send_queue().set_enabled(true).await;
+            send(&timeline, "first fixture").await;
+            let failed = tokio::time::timeout(Duration::from_secs(30), failures.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(failed.is_recoverable);
+            assert!(!timeline.room().send_queue().is_enabled());
+            let failed = wait_row(&timeline, "first fixture", |row| row.retry.is_some()).await;
+            assert!(failed.cancel_send.unwrap().cancel().await.unwrap());
+            let room = timeline.room().clone();
+            drop(timeline);
+            drop(failure);
+            successful_sends(&server).await;
+            let reopened = TimelineBuilder::new(&room).build().await.unwrap();
+            send(&reopened, "after reopen").await;
+            assert!(!room.send_queue().is_enabled());
+            client
+                .sync_once(SyncSettings::default().timeout(Duration::ZERO))
+                .await
+                .unwrap();
+            wait_row(&reopened, "after reopen", |row| row.send_state == "Sent").await;
+        };
+        tokio::select! {
+            biased;
+            () = recovery => panic!("session worker stopped"),
+            () = scenario => {}
+        }
+    }
+
     #[tokio::test]
     async fn stale_handle_does_not_cancel_or_redact_a_sent_message() {
         let (server, client, timeline) = fixture().await;
