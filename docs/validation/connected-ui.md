@@ -174,6 +174,27 @@ cargo test --locked --lib session::credentials::macos::tests::native_keychain_ro
 
 ## Navigation and timelines
 
+- In an authorized test conversation, send at newest and check that the outgoing
+  row appears and survives server confirmation without leaving/reopening the room.
+  Check arrivals from another own device and a peer in the open room too.
+  Repeat during arrivals/reconnect and in short/virtualized histories; scrolling
+  must not be needed to reveal a missing row. Offline send-visibility fixtures cover
+  local/synced echoes (including a delayed send response and a missing transaction
+  ID), regular sends and incoming messages through SQLite-backed sliding sync,
+  incoming bursts across focus changes, and retained UI layout
+  through echo replacement. These fixtures have not reproduced the reported
+  intermittent missing outgoing message or established its
+  cause; live encrypted/sliding-sync and native redraw behavior remain unchecked.
+  Run `cargo test --locked --lib connected::send_visibility_tests` in both the
+  default profile and with `--release`; Debian packages use optimized release
+  builds. Record the package's commit suffix when comparing it with a local build.
+  For a future authorized diagnostic run, `RUST_LOG=off,interconnect::timeline=debug`
+  logs generation numbers and row counts at snapshot publication, UI application,
+  and projection rebuild. These trace points contain no Matrix IDs or message
+  text and add no polling. Compare the stages before switching away from a stale
+  room. Compare progression within a generation: snapshot coalescing and thread
+  summaries can legitimately change counts. Logs narrow the failure but do not
+  establish its cause. Keep captured logs outside Git.
 - Load a long history and check wheel/trackpad, scrollbar, paging, newest, and
   distant reply/search/saved/notification targets. See [performance fixtures](long-history.md).
 - Retain the visible event and pixel offset through arrivals, prepends, resize,

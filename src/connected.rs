@@ -28,6 +28,8 @@ mod polls_tests;
 #[cfg(test)]
 mod replies_tests;
 pub mod room_settings;
+#[cfg(test)]
+mod send_visibility_tests;
 pub use editing::EditSource;
 mod receipts;
 pub use receipts::ReadTarget;
@@ -1952,6 +1954,8 @@ async fn publish(
             .map(|(event, _)| event.to_string())
     };
     let rows = timeline_rows_cached(timeline, previous).await;
+    tracing::debug!(target: "interconnect::timeline", generation, thread,
+        rows = rows.len(), "Publishing timeline snapshot");
     state.send_modify(|s| {
         let pane = if thread { &mut s.thread } else { &mut s.room };
         *pane = Some(Pane {

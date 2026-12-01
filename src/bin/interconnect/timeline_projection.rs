@@ -181,6 +181,9 @@ impl Cache {
             return entry.projection.clone();
         }
         let projection = Arc::new(Projection::new(pane, root, expanded));
+        tracing::debug!(target: "interconnect::timeline", generation = pane.generation,
+            thread = root.is_some(), source_rows = pane.rows.len(),
+            projected_rows = projection.keys.len(), "Rebuilding timeline projection");
         *cache = Some(Entry {
             source: Arc::downgrade(&pane.rows),
             generation: pane.generation,

@@ -143,6 +143,9 @@ mod section_reorder;
 mod selectable;
 #[path = "interconnect/selection.rs"]
 mod selection;
+#[cfg(test)]
+#[path = "interconnect/send_visibility_tests.rs"]
+mod send_visibility_tests;
 #[path = "interconnect/sender_moderation.rs"]
 mod sender_moderation;
 #[path = "interconnect/settings.rs"]
@@ -2559,6 +2562,23 @@ impl App {
                         .is_none_or(|previous| !std::sync::Arc::ptr_eq(previous, activation))
                 {
                     self.pending_notification = Some(activation.clone());
+                }
+                if tracing::enabled!(target: "interconnect::timeline", tracing::Level::DEBUG) {
+                    for (thread, previous, next) in [
+                        (false, &self.model.room, &state.room),
+                        (true, &self.model.thread, &state.thread),
+                    ] {
+                        if let Some(next) = next
+                            && previous.as_ref().is_none_or(|previous| {
+                                previous.generation != next.generation
+                                    || !std::sync::Arc::ptr_eq(&previous.rows, &next.rows)
+                            })
+                        {
+                            tracing::debug!(target: "interconnect::timeline",
+                                generation = next.generation, thread, rows = next.rows.len(),
+                                "Applying timeline snapshot");
+                        }
+                    }
                 }
                 self.model = *state;
                 self.restore_persistent_drafts();
