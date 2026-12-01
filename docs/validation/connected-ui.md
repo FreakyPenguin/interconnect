@@ -373,6 +373,11 @@ Local fixtures do not establish encrypted cross-client races or native acceptanc
 
 ## Sending and room management
 
+Hover reaction chips in room messages, thread originals, and replies: show each
+sender's room name and Matrix ID (ID alone when unavailable). Check Unicode,
+text, and custom emoji, live additions/removals, and toggling your own reaction.
+Tooltips must dismiss on pointer exit without changing drafts or scroll positions.
+
 With a second client, check text/emotes/media, offline/retry, encryption, edits,
 deletion, reactions, pins, topics, DMs, invitations, and joining by ID/alias/link.
 Ctrl+N room entry opens known rooms or prefills Join; cancellation retains conversation.

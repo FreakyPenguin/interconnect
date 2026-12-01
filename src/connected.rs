@@ -176,6 +176,21 @@ pub struct Reaction {
     pub key: String,
     pub count: usize,
     pub is_own: bool,
+    pub senders: Vec<ReactionSender>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReactionSender {
+    pub user_id: String,
+    pub name: String,
+}
+impl ReactionSender {
+    pub fn new(user_id: String) -> Self {
+        Self {
+            name: user_id.clone(),
+            user_id,
+        }
+    }
 }
 
 fn reactions(event: &EventTimelineItem, own_user: &matrix_sdk::ruma::UserId) -> Vec<Reaction> {
@@ -187,6 +202,11 @@ fn reactions(event: &EventTimelineItem, own_user: &matrix_sdk::ruma::UserId) -> 
             key: key.clone(),
             count: senders.len(),
             is_own: senders.contains_key(own_user),
+            senders: {
+                let mut users: Vec<_> = senders.keys().map(ToString::to_string).collect();
+                users.sort_unstable();
+                users.into_iter().map(ReactionSender::new).collect()
+            },
         })
         .collect();
     // Redaction can reorder SDK entries. Keep remaining badges in place.
@@ -2293,20 +2313,27 @@ async fn timeline_rows_cached(
     } else {
         project()
     };
-    // Resolve each distinct voter once per snapshot from local room state only.
+    // Resolve each distinct voter/reactor once per snapshot from local room state only.
     // This runs in the cancellable timeline worker, never on the UI thread.
     let mut names = std::collections::HashMap::<String, String>::new();
-    for poll in rows.iter_mut().filter_map(|row| row.poll.as_mut()) {
-        for voter in poll
-            .answers
+    for row in &mut rows {
+        let voters = row
+            .poll
             .iter_mut()
+            .flat_map(|poll| &mut poll.answers)
             .flat_map(|answer| &mut answer.voters)
-        {
-            if let Some(name) = names.get(&voter.user_id) {
-                voter.name.clone_from(name);
+            .map(|voter| (&voter.user_id, &mut voter.name));
+        let reactors = row
+            .reactions
+            .iter_mut()
+            .flat_map(|reaction| &mut reaction.senders)
+            .map(|sender| (&sender.user_id, &mut sender.name));
+        for (user_id, display_name) in voters.chain(reactors) {
+            if let Some(name) = names.get(user_id) {
+                display_name.clone_from(name);
                 continue;
             }
-            let name = if let Ok(user) = matrix_sdk::ruma::UserId::parse(&voter.user_id) {
+            let name = if let Ok(user) = matrix_sdk::ruma::UserId::parse(user_id) {
                 timeline
                     .room()
                     .get_member_no_sync(&user)
@@ -2319,12 +2346,12 @@ async fn timeline_rows_cached(
                             .filter(|name| !name.trim().is_empty())
                             .map(str::to_owned)
                     })
-                    .unwrap_or_else(|| voter.user_id.clone())
+                    .unwrap_or_else(|| user_id.clone())
             } else {
-                voter.user_id.clone()
+                user_id.clone()
             };
-            voter.name.clone_from(&name);
-            names.insert(voter.user_id.clone(), name);
+            display_name.clone_from(&name);
+            names.insert(user_id.clone(), name);
         }
     }
     rows
@@ -2917,6 +2944,11 @@ mod tests {
 
     #[tokio::test]
     async fn live_thread_reply_and_reactions_update_room_and_thread_snapshots() {
+        let own_sender = ReactionSender::new("@test:example.org".into());
+        let other_sender = ReactionSender {
+            user_id: "@other:example.org".into(),
+            name: "Other".into(),
+        };
         use matrix_sdk::{config::SyncSettings, ruma::event_id};
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -3033,7 +3065,8 @@ mod tests {
             vec![Reaction {
                 key: "📌".into(),
                 count: 1,
-                is_own: false
+                is_own: false,
+                senders: vec![other_sender.clone()],
             }]
         );
         assert!(
@@ -3116,6 +3149,7 @@ mod tests {
                     key: "📌".into(),
                     count: 1,
                     is_own: false,
+                    senders: vec![other_sender.clone()],
                 }],
             )],
         )
@@ -3151,22 +3185,26 @@ mod tests {
                         key: "approved".into(),
                         count: 1,
                         is_own: false,
+                        senders: vec![other_sender.clone()],
                     },
                     Reaction {
                         key: "👍🏽".into(),
                         count: 2,
                         is_own: true,
+                        senders: vec![other_sender.clone(), own_sender.clone()],
                     },
                     Reaction {
                         key: "📌".into(),
                         count: 1,
                         is_own: false,
+                        senders: vec![other_sender.clone()],
                     },
                 ],
                 vec![Reaction {
                     key: "❤️".into(),
                     count: 1,
                     is_own: false,
+                    senders: vec![other_sender.clone()],
                 }],
             ),
             (
@@ -3181,6 +3219,7 @@ mod tests {
                     key: "👍🏽".into(),
                     count: 1,
                     is_own: true,
+                    senders: vec![own_sender.clone()],
                 }],
                 vec![],
             ),
@@ -3327,16 +3366,19 @@ mod tests {
                 key: "approved".into(),
                 count: 1,
                 is_own: true,
+                senders: vec![own_sender.clone()],
             },
             Reaction {
                 key: "👍🏽".into(),
                 count: 2,
                 is_own: true,
+                senders: vec![other_sender.clone(), own_sender.clone()],
             },
             Reaction {
                 key: "🛑".into(),
                 count: 1,
                 is_own: true,
+                senders: vec![own_sender.clone()],
             },
         ];
         expect_reactions(
@@ -3351,6 +3393,7 @@ mod tests {
                         key: "❤️".into(),
                         count: 1,
                         is_own: true,
+                        senders: vec![own_sender.clone()],
                     }],
                 ),
             ],
@@ -3434,11 +3477,13 @@ mod tests {
                 key: "👍🏽".into(),
                 count: 1,
                 is_own: false,
+                senders: vec![other_sender.clone()],
             },
             Reaction {
                 key: "🛑".into(),
                 count: 1,
                 is_own: true,
+                senders: vec![own_sender.clone()],
             },
         ];
         expect_reactions(

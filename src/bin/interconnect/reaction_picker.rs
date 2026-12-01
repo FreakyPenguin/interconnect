@@ -612,6 +612,19 @@ mod tests {
                 .operate(&mut tree, Layout::new(&node), &renderer, &mut probe);
             let cursor = mouse::Cursor::Available(probe.bounds.unwrap().center());
             let mut messages = Vec::new();
+            // Enter first: opening the tooltip requests one immediate redraw.
+            chips.as_widget_mut().update(
+                &mut tree,
+                &iced::Event::Mouse(mouse::Event::CursorMoved {
+                    position: cursor.position().unwrap(),
+                }),
+                Layout::new(&node),
+                cursor,
+                &renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut Shell::new(&mut messages),
+                &iced::Rectangle::with_size(size),
+            );
             for event in [
                 iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
                 iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),

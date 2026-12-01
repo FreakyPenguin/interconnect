@@ -1,5 +1,5 @@
 //! Toggleable reaction chips, shared by room messages and thread originals/replies.
-use super::{Message, emoji, shell};
+use super::{Message, emoji, shell, tooltips};
 use iced::{
     Border, Element,
     widget::{button, container, image, row, text},
@@ -43,7 +43,7 @@ pub fn view<'a>(
                 .size(12)
                 .into()
         };
-        container(
+        let chip = container(
             button(label)
                 .padding([3, 8])
                 .on_press_maybe(on_toggle(reaction))
@@ -79,7 +79,12 @@ pub fn view<'a>(
                 }),
         )
         .max_width(180)
-        .id(format!("reaction-chip:{}", reaction.key))
+        .id(format!("reaction-chip:{}", reaction.key));
+        tooltips::tooltip(
+            chip,
+            sender_names(reaction),
+            iced::widget::tooltip::Position::Top,
+        )
         .into()
     });
     Some(
@@ -88,6 +93,21 @@ pub fn view<'a>(
             .id("message-reactions")
             .into(),
     )
+}
+
+fn sender_names(reaction: &Reaction) -> String {
+    reaction
+        .senders
+        .iter()
+        .map(|sender| {
+            if sender.name.trim().is_empty() || sender.name == sender.user_id {
+                sender.user_id.clone()
+            } else {
+                format!("{} ({})", sender.name, sender.user_id)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
@@ -107,6 +127,9 @@ mod tests {
                 key: key.into(),
                 count: index + 1,
                 is_own: index % 2 == 0,
+                senders: vec![interconnect::connected::ReactionSender::new(
+                    "@maya:example.org".into(),
+                )],
             })
             .collect();
         assert!(view(&[], &Default::default(), |_| None).is_none());
@@ -156,6 +179,20 @@ mod tests {
                 );
             }
             assert!(shell.is_empty());
+            // Opening a tooltip requests one redraw; a settled hover needs no timer.
+            let mut shell = Shell::new(&mut messages);
+            badges.as_widget_mut().update(
+                &mut tree,
+                &Event::Window(iced::window::Event::RedrawRequested(
+                    iced::time::Instant::now(),
+                )),
+                Layout::new(&node),
+                mouse::Cursor::Available(iced::Point::new(10.0, 10.0)),
+                &renderer,
+                &mut clipboard,
+                &mut shell,
+                &Rectangle::with_size(size),
+            );
             assert!(!matches!(
                 shell.redraw_request(),
                 iced::window::RedrawRequest::At(_)
@@ -163,5 +200,92 @@ mod tests {
         }
         assert!(heights[1] > heights[0]);
         assert!(heights[2] > heights[1]);
+    }
+
+    #[test]
+    fn hovering_unicode_text_and_custom_reactions_shows_identities_and_dismisses_without_timers() {
+        use interconnect::connected::ReactionSender;
+
+        let renderer = crate::test_renderer(iced::Font::DEFAULT, iced::Pixels(14.0));
+        let images = Default::default();
+        for key in ["👍🏽", "approved", "mxc://example.org/reaction"] {
+            let reactions = [Reaction {
+                key: key.into(),
+                count: 3,
+                is_own: false,
+                senders: vec![
+                    ReactionSender {
+                        user_id: "@maya:example.org".into(),
+                        name: "Maya Chen".into(),
+                    },
+                    ReactionSender {
+                        user_id: "@maya:elsewhere.org".into(),
+                        name: "Maya Chen".into(),
+                    },
+                    ReactionSender::new("@unknown:example.org".into()),
+                ],
+            }];
+            assert_eq!(
+                sender_names(&reactions[0]),
+                "Maya Chen (@maya:example.org)\nMaya Chen (@maya:elsewhere.org)\n@unknown:example.org"
+            );
+            let mut chips = view(&reactions, &images, |_| None).unwrap();
+            let mut tree = Tree::new(&chips);
+            let size = Size::new(360.0, 300.0);
+            let viewport = Rectangle::with_size(size);
+            let node = chips.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, size),
+            );
+            let point = iced::Point::new(10.0, 10.0);
+            let mut clipboard = iced::advanced::clipboard::Null;
+            let mut messages = Vec::new();
+            for hovered in [true, false] {
+                let cursor = if hovered {
+                    mouse::Cursor::Available(point)
+                } else {
+                    mouse::Cursor::Unavailable
+                };
+                chips.as_widget_mut().update(
+                    &mut tree,
+                    &Event::Mouse(mouse::Event::CursorMoved { position: point }),
+                    Layout::new(&node),
+                    cursor,
+                    &renderer,
+                    &mut clipboard,
+                    &mut Shell::new(&mut messages),
+                    &viewport,
+                );
+                {
+                    let overlay = chips.as_widget_mut().overlay(
+                        &mut tree,
+                        Layout::new(&node),
+                        &renderer,
+                        &viewport,
+                        iced::Vector::ZERO,
+                    );
+                    assert_eq!(overlay.is_some(), hovered, "tooltip follows chip hover");
+                }
+                let mut shell = Shell::new(&mut messages);
+                chips.as_widget_mut().update(
+                    &mut tree,
+                    &Event::Window(iced::window::Event::RedrawRequested(
+                        iced::time::Instant::now(),
+                    )),
+                    Layout::new(&node),
+                    cursor,
+                    &renderer,
+                    &mut clipboard,
+                    &mut shell,
+                    &viewport,
+                );
+                assert!(shell.is_empty());
+                assert!(!matches!(
+                    shell.redraw_request(),
+                    iced::window::RedrawRequest::At(_)
+                ));
+            }
+        }
     }
 }

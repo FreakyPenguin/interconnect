@@ -1,7 +1,7 @@
 //! Deterministic, memory-only fixtures. Demo mode never creates an SDK client.
 use super::DraftKey;
 use interconnect::connected::{
-    History, MessageRow, Pane, Reaction, RoomEntry, RowKind, SpaceEntry,
+    History, MessageRow, Pane, Reaction, ReactionSender, RoomEntry, RowKind, SpaceEntry,
 };
 use std::collections::HashMap;
 
@@ -518,9 +518,31 @@ fn reacted(mut message: MessageRow, reactions: &[(&str, usize, bool)]) -> Messag
             key: (*key).into(),
             count: *count,
             is_own: *is_own,
+            senders: demo_reaction_senders(*count, *is_own),
         })
         .collect();
     message
+}
+fn demo_reaction_senders(count: usize, is_own: bool) -> Vec<ReactionSender> {
+    let mut senders: Vec<_> = [
+        ("@maya:example.org", "Maya Chen"),
+        ("@alex:example.org", "Alex Rivera"),
+    ]
+    .into_iter()
+    .take(count - usize::from(is_own))
+    .map(|(user_id, name)| ReactionSender {
+        user_id: user_id.into(),
+        name: name.into(),
+    })
+    .collect();
+    if is_own {
+        senders.push(ReactionSender {
+            user_id: "@jamie:example.org".into(),
+            name: "Jamie Davis".into(),
+        });
+    }
+    senders.sort_unstable_by(|a, b| a.user_id.cmp(&b.user_id));
+    senders
 }
 pub(super) const CODE_SAMPLE: &str = r#"<pre><code class='language-rust'>fn main() {
     println!("hello 👋");
@@ -658,7 +680,7 @@ impl Demo {
                 message("format-plain", "Alex Rivera", "Plain messages stay literal: **bold?** <b>HTML?</b>"),
             ],
             "emoji" => vec![
-                { let mut row = formatted("custom-emoji", "<p>Custom emoji: <img data-mx-emoticon src='mxc://demo.invalid/sample' alt='A blue checker' title='wave' height='32'> missing: <img data-mx-emoticon src='mxc://demo.invalid/missing' alt='Missing checker' height='32'></p>"); row.reactions = vec![Reaction { key: "mxc://demo.invalid/sample".into(), count: 2, is_own: false }]; row },
+                reacted(formatted("custom-emoji", "<p>Custom emoji: <img data-mx-emoticon src='mxc://demo.invalid/sample' alt='A blue checker' title='wave' height='32'> missing: <img data-mx-emoticon src='mxc://demo.invalid/missing' alt='Missing checker' height='32'></p>"), &[("mxc://demo.invalid/sample", 2, false)]),
                 root("emoji-original", "Maya Chen", "Faces and symbols: 😀 😂 ☺ ❤ ❤️ ♥ ☀️ ✈️ ☎️ ☕", 1),
                 reply("emoji-reply", "emoji-original", "Alex Rivera", "Joined sequences: 👍🏽 🇩🇪 👩🏽‍💻 👨‍👩‍👧‍👦 1️⃣ #️⃣"),
                 message("emoji-text", "Jamie Davis", "Explicit text presentation: ☺\u{fe0e} ❤\u{fe0e}\nOrdinary text: café # * 123"),
@@ -1109,12 +1131,17 @@ impl Demo {
                     if !reaction.is_own {
                         reaction.count += 1;
                         reaction.is_own = true;
+                        reaction.senders.extend(demo_reaction_senders(1, true));
+                        reaction
+                            .senders
+                            .sort_unstable_by(|a, b| a.user_id.cmp(&b.user_id));
                     }
                 } else {
                     row.reactions.push(Reaction {
                         key: key.into(),
                         count: 1,
                         is_own: true,
+                        senders: demo_reaction_senders(1, true),
                     });
                     row.reactions.sort_unstable_by(|a, b| a.key.cmp(&b.key));
                 }
@@ -1142,6 +1169,9 @@ impl Demo {
                 {
                     reaction.count = reaction.count.saturating_sub(1);
                     reaction.is_own = false;
+                    reaction
+                        .senders
+                        .retain(|sender| sender.user_id != "@jamie:example.org");
                 }
                 row.reactions.retain(|reaction| reaction.count > 0);
             }
