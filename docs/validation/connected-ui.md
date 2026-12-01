@@ -199,6 +199,8 @@ cargo test --locked --lib session::credentials::macos::tests::native_keychain_ro
   The reaction should appear without a new message or another navigation action.
 - Load a long history and check wheel/trackpad, scrollbar, paging, newest, and
   distant reply/search/saved/notification targets. See [performance fixtures](long-history.md).
+- After reaching the start of room history, reconnect across a gap in sync.
+  Verify that the open room can load older messages again.
 - Retain the visible event and pixel offset through arrivals, prepends, resize,
   scaling, edits/redactions, media reflow, and thread close/reopen. Read partly above
   the first loaded message, then prepend the same sender/day: regrouped headings

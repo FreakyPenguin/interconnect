@@ -1850,9 +1850,15 @@ async fn view(
             initial_history.await?;
         }
         publish(&timeline, generation, is_thread, revision, &history, &state, &load_older).await;
+        let mut history_gap = Box::pin(wait_for_history_gap(&timeline));
         loop {
             tokio::select! {
                 _ = &mut receipts => break,
+                () = &mut history_gap, if !is_thread && matches!(history, History::End) => {
+                    history = History::Ready;
+                    revision += 1;
+                    history_gap.set(wait_for_history_gap(&timeline));
+                }
                 update = updates.next() => {
                     ensure!(update.is_some(), "Timeline subscription ended");
                 }
@@ -1887,6 +1893,30 @@ async fn view(
             });
         });
     }
+}
+
+// Only polled while a live room is at its previously observed start. Subscribe
+// and read the current value together, including resets that raced the last page.
+async fn wait_for_history_gap(timeline: &Timeline) {
+    use matrix_sdk::event_cache::PaginationStatus;
+    if let Some((mut status, changes)) = timeline.live_back_pagination_status().await {
+        tokio::pin!(changes);
+        loop {
+            if matches!(
+                status,
+                PaginationStatus::Idle {
+                    hit_timeline_start: false
+                }
+            ) {
+                return;
+            }
+            let Some(next) = changes.next().await else {
+                break;
+            };
+            status = next;
+        }
+    }
+    pending().await
 }
 
 // Owned by the view: room switches and shutdown cancel an in-flight page.
@@ -2318,6 +2348,101 @@ mod tests {
         .await
         .expect("isolated reaction must update the older row")
         .unwrap();
+        worker.abort();
+        assert!(worker.await.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn limited_sync_reopens_completed_history_in_the_same_room_view() {
+        let server = MockServer::start().await;
+        let client = navigation_client(&server).await;
+        sync_fixture_room(
+            &server,
+            &client,
+            "one",
+            json!({
+                "events":[fixture_message(1)],"limited":true,"prev_batch":"original"
+            }),
+        )
+        .await;
+        Mock::given(method("GET"))
+            .and(path_regex(".*/messages"))
+            .and(query_param("from", "original"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"start":"original","chunk":[]})),
+            )
+            .mount(&server)
+            .await;
+        let (_control, selection) = watch::channel(Selection::default());
+        let (state, mut snapshots) = watch::channel(Model::default());
+        let worker = tokio::spawn(view(
+            client.clone(),
+            "!room:example.org".into(),
+            None,
+            1,
+            state,
+            selection,
+        ));
+        let end = tokio::time::timeout(
+            Duration::from_secs(5),
+            snapshots.wait_for(|model| {
+                model
+                    .room
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.history, History::End))
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .room
+        .clone()
+        .unwrap();
+        assert!(end.load_older.is_none());
+        sync_fixture_room(
+            &server,
+            &client,
+            "two",
+            json!({
+                "events":[fixture_message(3)],"limited":true,"prev_batch":"gap"
+            }),
+        )
+        .await;
+        let reopened = tokio::time::timeout(
+            Duration::from_secs(5),
+            snapshots.wait_for(|model| {
+                model.room.as_ref().is_some_and(|p| {
+                    matches!(p.history, History::Ready)
+                        && p.rows
+                            .iter()
+                            .any(|r| r.event_id.as_deref() == Some("$msg3"))
+                })
+            }),
+        )
+        .await
+        .expect("a new gap must restore pagination")
+        .unwrap()
+        .room
+        .clone()
+        .unwrap();
+        assert!(reopened.history_revision > end.history_revision);
+        Mock::given(method("GET"))
+            .and(path_regex(".*/messages"))
+            .and(query_param("from", "gap"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"start":"gap","chunk":[fixture_message(2)]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        reopened
+            .load_older
+            .unwrap()
+            .send(reopened.history_revision)
+            .await
+            .unwrap();
+        wait_for_row(&mut snapshots, false, "Message 2").await;
         worker.abort();
         assert!(worker.await.unwrap_err().is_cancelled());
     }
