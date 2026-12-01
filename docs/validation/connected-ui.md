@@ -321,7 +321,9 @@ storage failure, navigation, and shutdown; late results cannot change another pa
 After a transient send failure, cancel the failed echo, reopen its room and queue another
 message. A successful sync should resume sending without pressing Retry. Repeat with
 the room closed during reconnect. A permanently rejected send should still require
-Retry or Cancel after sync resumes.
+Retry or Cancel after sync resumes. Queue messages in two rooms while offline, quit,
+then restart online without opening either room. Confirm on another client that
+each message arrives once.
 Cancellation errors remain dismissible even after the echo disappears. Demo has no real queue.
 
 ### Multiple attachments

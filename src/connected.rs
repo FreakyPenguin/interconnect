@@ -1393,7 +1393,15 @@ async fn connected(
     let mut session_changes = client.subscribe_to_session_changes();
     let queue_recovery = queued_sends::recover(client);
     tokio::pin!(queue_recovery);
-    if !selection.borrow().shutdown {
+    let starting = {
+        let selection = selection.borrow();
+        !selection.shutdown && selection.sign_out == 0
+    };
+    if starting {
+        client
+            .send_queue()
+            .respawn_tasks_for_rooms_with_unsent_requests()
+            .await;
         sync.start().await;
     }
     let mut active = Selection::default();

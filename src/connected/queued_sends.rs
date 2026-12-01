@@ -92,7 +92,7 @@ mod tests {
         matchers::{method, path, path_regex},
     };
 
-    async fn fixture() -> (MockServer, Client, Arc<Timeline>) {
+    async fn fixture_server() -> MockServer {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/_matrix/client/versions"))
@@ -117,12 +117,22 @@ mod tests {
             .await;
         Mock::given(method("GET")).and(path("/_matrix/client/v3/sync"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"next_batch":"one","rooms":{"join":{"!room:example.org":{"state":{"events":[{"type":"m.room.member","state_key":"@test:example.org","sender":"@test:example.org","event_id":"$member","origin_server_ts":0,"content":{"membership":"join"}}]},"timeline":{"events":[],"limited":false}}}}}))).mount(&server).await;
-        let client = Client::builder()
+        server
+    }
+
+    async fn fixture_client(server: &MockServer, directory: Option<&std::path::Path>) -> Client {
+        let mut builder = Client::builder()
             .homeserver_url(server.uri())
-            .request_config(matrix_sdk::config::RequestConfig::default().retry_limit(0))
-            .build()
-            .await
-            .unwrap();
+            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Unstable)
+            .request_config(matrix_sdk::config::RequestConfig::default().retry_limit(0));
+        if let Some(directory) = directory {
+            builder = builder
+                .cross_process_store_config(
+                    matrix_sdk_common::cross_process_lock::CrossProcessLockConfig::SingleProcess,
+                )
+                .sqlite_store(directory, Some("fixture-only-passphrase"));
+        }
+        let client = builder.build().await.unwrap();
         client
             .matrix_auth()
             .restore_session(
@@ -134,6 +144,12 @@ mod tests {
             )
             .await
             .unwrap();
+        client
+    }
+
+    async fn fixture() -> (MockServer, Client, Arc<Timeline>) {
+        let server = fixture_server().await;
+        let client = fixture_client(&server, None).await;
         client.send_queue().set_enabled(false).await;
         client
             .sync_once(SyncSettings::default().timeout(Duration::ZERO))
@@ -286,6 +302,59 @@ mod tests {
             () = recovery => panic!("session worker stopped"),
             () = scenario => {}
         }
+    }
+
+    #[tokio::test]
+    async fn restart_sends_a_persisted_message_without_opening_its_room() {
+        use crate::connected::{Model, Selection, build_sync, connected};
+        use matrix_sdk::ruma::{events::room::message::RoomMessageEventContent, room_id};
+        use tokio::sync::watch;
+
+        let server = fixture_server().await;
+        let directory = tempfile::tempdir().unwrap();
+        let transaction = {
+            let client = fixture_client(&server, Some(directory.path())).await;
+            client.send_queue().set_enabled(false).await;
+            client
+                .sync_once(SyncSettings::default().timeout(Duration::ZERO))
+                .await
+                .unwrap();
+            let room = client.get_room(room_id!("!room:example.org")).unwrap();
+            let handle = room
+                .send_queue()
+                .send(RoomMessageEventContent::text_plain("queued before restart").into())
+                .await
+                .unwrap();
+            handle.transaction_id().to_string()
+        };
+        let send = Mock::given(method("PUT"))
+            .and(path_regex(".*/send/m.room.message/.*"))
+            .and(move |request: &wiremock::Request| {
+                request
+                    .url
+                    .path_segments()
+                    .and_then(|mut segments| segments.next_back())
+                    == Some(transaction.as_str())
+            })
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"event_id":"$restored"})))
+            .expect(1)
+            .mount_as_scoped(&server)
+            .await;
+        let restored = fixture_client(&server, Some(directory.path())).await;
+        let sync = build_sync(restored.clone()).await.unwrap();
+        let (control, mut selection) = watch::channel(Selection::default());
+        let (state, _model) = watch::channel(Model::default());
+        let verify = async {
+            tokio::time::timeout(Duration::from_secs(10), send.wait_until_satisfied())
+                .await
+                .expect("restored queue sends while no conversation is open");
+            assert!(state.borrow().room.is_none());
+            control.send_modify(|selection| selection.shutdown = true);
+        };
+        let (result, ()) =
+            tokio::join!(connected(&restored, &sync, &mut selection, &state), verify);
+        result.unwrap();
+        sync.stop().await;
     }
 
     #[tokio::test]
