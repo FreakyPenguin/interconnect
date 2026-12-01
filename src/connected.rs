@@ -3,10 +3,11 @@ use std::{future::pending, pin::Pin, sync::Arc, time::Duration};
 
 use anyhow::{Context, ensure};
 use iced::futures::StreamExt;
-use matrix_sdk::Client;
+use matrix_sdk::{Client, ruma::api::error::ErrorKind};
 use matrix_sdk_ui::{
-    room_list_service::State as RoomState,
-    sync_service::{State, SyncService},
+    encryption_sync_service,
+    room_list_service::{self, State as RoomState},
+    sync_service::{self, State, SyncService},
     timeline::{
         EventItemOrigin, EventSendState, EventTimelineItem, Timeline, TimelineBuilder,
         TimelineEventItemId, TimelineFocus, TimelineItemContent,
@@ -1344,6 +1345,20 @@ async fn build_sync(client: Client) -> anyhow::Result<SyncService> {
         .await?)
 }
 
+fn sync_rejected_session(error: &sync_service::Error) -> bool {
+    match error {
+        sync_service::Error::RoomList(room_list_service::Error::SlidingSync(error))
+        | sync_service::Error::EncryptionSync(encryption_sync_service::Error::SlidingSync(error)) =>
+        {
+            matches!(
+                error.client_api_error_kind(),
+                Some(ErrorKind::UnknownToken(_))
+            )
+        }
+        _ => false,
+    }
+}
+
 fn connection_status(sync: &State, rooms: &RoomState) -> &'static str {
     match sync {
         State::Offline => {
@@ -1582,6 +1597,8 @@ async fn connected(
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => anyhow::bail!("Session notification stream ended"),
                 },
                 event = sync_states.next() => match event {
+                    // This state can be handled before the session change notification.
+                    Some(State::Error(error)) if sync_rejected_session(&error) => return Err(SignInRequired.into()),
                     Some(State::Error(error)) => anyhow::bail!("Synchronization service stopped: {error}. Session retained."),
                     None | Some(State::Terminated) => anyhow::bail!("Synchronization ended. Session retained."),
                     Some(State::Running) => retry_epoch += 1,
@@ -4421,6 +4438,32 @@ mod tests {
         assert!(snapshots.borrow().rooms.is_empty());
     }
 
+    #[test]
+    fn terminal_sync_errors_identify_revocation_without_a_session_notification() {
+        use matrix_sdk::ruma::{
+            api::error::{ErrorBody, FromHttpResponseError, StandardErrorBody},
+            exports::http::StatusCode,
+        };
+
+        let revoked = || {
+            let body = ErrorBody::Standard(StandardErrorBody::new(
+                ErrorKind::UnknownToken(Default::default()),
+                "revoked fixture session".into(),
+            ));
+            matrix_sdk::HttpError::from(FromHttpResponseError::Server(
+                body.into_error(StatusCode::UNAUTHORIZED),
+            ))
+            .into()
+        };
+        assert!(sync_rejected_session(&sync_service::Error::RoomList(
+            room_list_service::Error::SlidingSync(revoked()),
+        )));
+        assert!(sync_rejected_session(&sync_service::Error::EncryptionSync(
+            encryption_sync_service::Error::SlidingSync(revoked()),
+        )));
+        assert!(!sync_rejected_session(&sync_service::Error::Supervisor));
+    }
+
     #[tokio::test]
     async fn revoked_session_is_not_treated_as_a_network_outage() {
         let server = MockServer::start().await;
@@ -4468,8 +4511,8 @@ mod tests {
         crate::sso::stop_with_deadline(sync.stop(), Duration::from_secs(5))
             .await
             .unwrap();
+        assert!(error.is::<SignInRequired>(), "unexpected error: {error:#}");
         assert!(error.to_string().contains("Sign-in is required"));
-        assert!(error.is::<SignInRequired>());
     }
 
     async fn request_page(snapshots: &mut watch::Receiver<Model>, thread: bool) -> Pane {

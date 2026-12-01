@@ -107,8 +107,8 @@ needs localhost port **8765** reachable from the browser; see
    finish before retry; authenticated attempts may still finish persistence/sign-in.
    Old submissions must not create another device. Inspect raced SSO in another client.
 4. Deny/lock credential access or interrupt login: preserve existing stores/keys.
-   Revoke the token, then reauthenticate with fresh device state while retaining
-   earlier encrypted stores and recoverable drafts.
+   Revoke the token and confirm the client opens sign-in. Reauthenticate with
+   fresh device state while retaining earlier encrypted stores and recoverable drafts.
 5. Sign out: remote revocation precedes draft/credential deletion. Remote failure
    allows cancellation; local cleanup retry must not revoke again. Retained stores
    must not resume the revoked session.
