@@ -743,6 +743,7 @@ impl Demo {
             error: (key.room == "error").then(|| {
                 "This sample room is unavailable. Choose another room to continue.".into()
             }),
+            focus_error: None,
             history: if key.room == "loading" {
                 History::Loading
             } else {

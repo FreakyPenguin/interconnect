@@ -173,7 +173,9 @@ impl App {
             } else {
                 &self.model.room
             };
-            if current_pane(pane, *generation).is_some_and(|pane| pane.error.is_some()) {
+            if current_pane(pane, *generation).is_some_and(|pane| {
+                pane.error.is_some() || pane.focus_error_for(&position.event).is_some()
+            }) {
                 self.reading_positions.active[index] = None;
                 self.selection.event_focus[index] = None;
                 self.pending_scroll[index] = Some(0.0);
@@ -330,7 +332,12 @@ mod tests {
         let key = app.draft_key(false).unwrap();
         let saved = position(&key);
         app.restore_reading_anchor(false, saved.clone());
-        app.model.room.as_mut().unwrap().error = Some("unavailable".into());
+        app.model.room.as_mut().unwrap().focus_error =
+            Some(("$different".into(), "unavailable".into()));
+        app.fallback_reading_anchors();
+        assert_eq!(app.reading_anchor(false), Some(saved.clone()));
+        app.model.room.as_mut().unwrap().focus_error =
+            Some((saved.event.clone(), "unavailable".into()));
         app.fallback_reading_anchors();
         assert!(app.reading_anchor(false).is_none());
         assert!(app.selection.event_focus[0].is_none());

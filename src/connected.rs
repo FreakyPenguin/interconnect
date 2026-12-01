@@ -899,10 +899,21 @@ pub struct Pane {
     pub read_boundary: Option<String>,
     pub rows: Arc<Vec<MessageRow>>,
     pub error: Option<String>,
+    /// A failed jump on this live timeline, scoped to the requested event.
+    pub focus_error: Option<(String, String)>,
     pub history: History,
     pub history_revision: u64,
     pub load_older: Option<mpsc::Sender<u64>>,
     pub composer: Option<Composer>,
+}
+
+impl Pane {
+    pub fn focus_error_for(&self, event: &str) -> Option<&str> {
+        self.focus_error
+            .as_ref()
+            .filter(|(failed, _)| failed == event)
+            .map(|(_, reason)| reason.as_str())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1738,6 +1749,27 @@ async fn wait_for_room(
     .context("Waiting for the room to sync timed out")?
 }
 
+async fn target_is_cached(
+    timeline: &Timeline,
+    root: Option<&str>,
+    event: &matrix_sdk::ruma::EventId,
+) -> anyhow::Result<bool> {
+    let room = timeline.room();
+    let client = room.client();
+    let event_cache = client.event_cache().context("Event cache is unavailable")?;
+    if let Some(root) = root {
+        let root = root.parse::<matrix_sdk::ruma::OwnedEventId>()?;
+        let (cache, _guard) = event_cache.thread(room.room_id(), &root).await?;
+        Ok(cache
+            .find_event_with_relations(event, None)
+            .await?
+            .is_some())
+    } else {
+        let (cache, _guard) = event_cache.room(room.room_id()).await?;
+        Ok(cache.find_event(event).await?.is_some())
+    }
+}
+
 async fn view(
     client: Client,
     room_id: String,
@@ -1794,10 +1826,15 @@ async fn view(
         // intervening history asynchronously, plus one page before the target so
         // its first stable layout has enough context to center it.
         let initial_history = async {
+            let parsed = target.as_deref().map(str::parse::<matrix_sdk::ruma::OwnedEventId>);
+            let target = match parsed.transpose() {
+                Ok(target) => target,
+                Err(_) => return Ok(Some("The requested message has an invalid event ID.".into())),
+            };
             let mut pages = 0;
             loop {
                 let had_target = if let Some(target) = &target {
-                    timeline.item_by_event_id(&target.parse::<matrix_sdk::ruma::OwnedEventId>()?).await.is_some()
+                    timeline.item_by_event_id(target).await.is_some()
                 } else { false };
                 revision += 1;
                 history = load_history(
@@ -1805,30 +1842,30 @@ async fn view(
                 ).await?;
                 pages += 1;
                 if let Some(target) = &target {
-                    let found = timeline.item_by_event_id(&target.parse::<matrix_sdk::ruma::OwnedEventId>()?).await.is_some();
+                    let found = timeline.item_by_event_id(target).await.is_some();
                     if had_target || (found && matches!(history, History::End)) { break; }
                     if matches!(history, History::End) {
-                        // Cache pagination can complete before the SDK publishes its
-                        // timeline projection. Wait on that stream if the target is
-                        // cached; missing targets fail without an idle retry loop.
-                        let room_id = room_id.parse::<matrix_sdk::ruma::OwnedRoomId>()?;
-                        let event_id = target.parse::<matrix_sdk::ruma::OwnedEventId>()?;
-                        let event_cache = client.event_cache().context("Event cache is unavailable")?;
-                        let cached = if let Some(root) = &root {
-                            let (cache, _guard) = event_cache.thread(&room_id, &root.parse::<matrix_sdk::ruma::OwnedEventId>()?).await?;
-                            cache.find_event_with_relations(&event_id, None).await?.is_some()
-                        } else {
-                            let (cache, _guard) = event_cache.room(&room_id).await?;
-                            cache.find_event(&event_id).await?.is_some()
-                        };
-                        ensure!(cached, "Requested message is unavailable in this conversation's history");
-                        while timeline.item_by_event_id(&event_id).await.is_none() {
+                        // Cache pagination can finish before the timeline projection.
+                        // Continue delivering rows while waiting for the cached event.
+                        match target_is_cached(&timeline, root.as_deref(), target).await {
+                            Ok(true) => {}
+                            Ok(false) => return Ok(Some(
+                                "The requested message is unavailable in this conversation's history.".into(),
+                            )),
+                            Err(error) => return Ok(Some(format!(
+                                "Could not find the requested message: {error:#}"
+                            ))),
+                        }
+                        while timeline.item_by_event_id(target).await.is_none() {
                             ensure!(updates.next().await.is_some(), "Timeline subscription ended");
+                            publish(
+                                &timeline, generation, is_thread, revision, &History::Loading, &state, &load_older,
+                            ).await;
                         }
                         break;
                     }
                     if let History::Failed(error) = &history {
-                        anyhow::bail!("Could not load the requested message: {error}");
+                        return Ok(Some(format!("Could not load the requested message: {error}")));
                     }
                 } else {
                     let loaded_events = timeline.items().await.iter()
@@ -1839,16 +1876,31 @@ async fn view(
                     { break; }
                 }
             }
-            Ok::<_, anyhow::Error>(())
+            Ok::<Option<String>, anyhow::Error>(None)
         };
-        if target.is_some() {
-            tokio::time::timeout(Duration::from_secs(60), initial_history).await
-                .context("Loading history around the requested message timed out")??;
+        let focus_error = if target.is_some() {
+            match tokio::time::timeout(Duration::from_secs(60), initial_history).await {
+                Ok(result) => result?,
+                Err(_) => Some("Loading history around the requested message timed out.".into()),
+            }
         } else {
-            initial_history.await?;
-        }
+            initial_history.await?
+        };
         publish(&timeline, generation, is_thread, revision, &history, &state, &load_older).await;
         let mut history_gap = Box::pin(wait_for_history_gap(&timeline));
+        if let (Some(event), Some(reason)) = (target, focus_error) {
+            state.send_if_modified(|model| {
+                let pane = if is_thread { &mut model.thread } else { &mut model.room };
+                let Some(pane) = pane.as_mut().filter(|pane| pane.generation == generation) else {
+                    return false;
+                };
+                if pane.rows.iter().any(|row| row.event_id.as_ref() == Some(&event)) {
+                    return false;
+                }
+                pane.focus_error = Some((event, reason));
+                true
+            });
+        }
         loop {
             tokio::select! {
                 _ = &mut receipts => break,
@@ -1884,6 +1936,7 @@ async fn view(
                 read_boundary: None,
                 rows: Arc::default(),
                 error: Some(format!("{error:#}")),
+                focus_error: None,
                 history: History::Ready,
                 history_revision: 0,
                 load_older: None,
@@ -1968,12 +2021,18 @@ async fn publish(
     state: &watch::Sender<Model>,
     load_older: &mpsc::Sender<u64>,
 ) {
-    let (previous, boundary) = {
+    let (previous, boundary, focus_error) = {
         let model = state.borrow();
         let pane = if thread { &model.thread } else { &model.room };
         pane.as_ref()
             .filter(|p| p.generation == generation)
-            .map(|p| (p.rows.clone(), Some(p.read_boundary.clone())))
+            .map(|p| {
+                (
+                    p.rows.clone(),
+                    Some(p.read_boundary.clone()),
+                    p.focus_error.clone(),
+                )
+            })
             .unwrap_or_default()
     };
     let read_boundary = if thread {
@@ -1987,6 +2046,8 @@ async fn publish(
             .map(|(event, _)| event.to_string())
     };
     let rows = timeline_rows_cached(timeline, previous).await;
+    let focus_error = focus_error
+        .filter(|(event, _)| !rows.iter().any(|row| row.event_id.as_ref() == Some(event)));
     tracing::debug!(target: "interconnect::timeline", generation, thread,
         rows = rows.len(), "Publishing timeline snapshot");
     state.send_modify(|s| {
@@ -1996,6 +2057,7 @@ async fn publish(
             read_boundary,
             rows: Arc::new(rows),
             error: None,
+            focus_error,
             history: history.clone(),
             history_revision: revision,
             composer: Some(Composer(RuntimeOwned::new(timeline.clone()))),
@@ -2484,7 +2546,12 @@ mod tests {
     #[tokio::test]
     async fn event_navigation_loads_room_and_thread_targets_outside_live_history_and_cancels() {
         use matrix_sdk::config::SyncSettings;
-        for thread in [false, true] {
+        for (thread, target) in [
+            (false, "$saved"),
+            (true, "$saved"),
+            (false, "$late"),
+            (true, "$late"),
+        ] {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path("/_matrix/client/versions"))
@@ -2566,7 +2633,7 @@ mod tests {
                 thread: thread.then(|| (7, "$root".into())),
                 ..Default::default()
             };
-            selection.event_focus[usize::from(thread)] = Some((7, "$saved".into()));
+            selection.event_focus[usize::from(thread)] = Some((7, target.into()));
             let (_control, selected) = watch::channel(selection);
             let (state, mut snapshots) = watch::channel(Model::default());
             let task = tokio::spawn(view(
@@ -2581,8 +2648,11 @@ mod tests {
                 Duration::from_secs(5),
                 snapshots.wait_for(|model| {
                     let pane = if thread { &model.thread } else { &model.room };
-                    pane.as_ref()
-                        .is_some_and(|pane| !matches!(pane.history, History::Loading))
+                    pane.as_ref().is_some_and(|pane| {
+                        pane.error.is_some()
+                            || (!matches!(pane.history, History::Loading)
+                                && (target == "$saved" || pane.focus_error_for(target).is_some()))
+                    })
                 }),
             )
             .await
@@ -2607,22 +2677,43 @@ mod tests {
                 .iter()
                 .filter_map(|row| row.event_id.as_deref())
                 .collect();
-            assert!(ids.contains(&"$before"), "older context: {ids:?}");
-            assert!(ids.contains(&"$saved"), "saved target: {ids:?}");
-            assert!(ids.contains(&"$after"), "newer context: {ids:?}");
+            if target == "$saved" {
+                assert!(ids.contains(&"$before"), "older context: {ids:?}");
+                assert!(ids.contains(&"$saved"), "saved target: {ids:?}");
+                assert!(ids.contains(&"$after"), "newer context: {ids:?}");
+            }
             assert!(ids.contains(&"$newest"), "regular live history: {ids:?}");
-            // Reaching the target must retain the ordinary sync subscription.
+            assert!(pane.composer.is_some());
+            assert_eq!(pane.focus_error_for(target).is_some(), target == "$late");
+            // Both successful and unavailable jumps retain the ordinary sync subscription.
             *response.lock().unwrap() = json!({"next_batch":"two","rooms":{"join":{"!room:example.org":{"timeline":{"events":[message("$incoming", 110)],"limited":false}}}}});
             client
                 .sync_once(SyncSettings::default().timeout(Duration::ZERO))
                 .await
                 .unwrap();
             let pane = wait_for_row(&mut snapshots, thread, "$incoming").await;
+            let retained = if target == "$saved" {
+                target
+            } else {
+                "$newest"
+            };
             assert!(
                 pane.rows
                     .iter()
-                    .any(|row| row.event_id.as_deref() == Some("$saved"))
+                    .any(|row| row.event_id.as_deref() == Some(retained))
             );
+            assert!(pane.composer.is_some());
+            assert_eq!(pane.focus_error_for(target).is_some(), target == "$late");
+            if target == "$late" {
+                assert!(matches!(pane.history, History::End));
+                *response.lock().unwrap() = json!({"next_batch":"three","rooms":{"join":{"!room:example.org":{"timeline":{"events":[message(target, 120)],"limited":false}}}}});
+                client
+                    .sync_once(SyncSettings::default().timeout(Duration::ZERO))
+                    .await
+                    .unwrap();
+                let pane = wait_for_row(&mut snapshots, thread, target).await;
+                assert!(pane.focus_error.is_none());
+            }
             task.abort();
             assert!(task.await.unwrap_err().is_cancelled());
             assert!(

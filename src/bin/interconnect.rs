@@ -4345,12 +4345,16 @@ impl App {
             .filter(|(view, _)| view == generation)
             .map(|(_, event)| event.clone());
         let search_focus = (!thread).then(|| self.room_search_target()).flatten();
+        let focus_error = event_focus
+            .as_deref()
+            .and_then(|event| pane.and_then(|pane| pane.focus_error_for(event)));
         let event_focus = search_focus.clone().or(event_focus);
         let empty = Pane {
             generation: *generation,
             rows: Default::default(),
             read_boundary: None,
             error: None,
+            focus_error: None,
             history: History::Loading,
             history_revision: 0,
             load_older: None,
@@ -4513,6 +4517,11 @@ impl App {
             );
         }
         content = content.push(message_area);
+        if let Some(reason) = focus_error {
+            content = content.push(self.room_column(
+                container(text(reason).size(12).style(shell::muted_text)).padding([4, 24]),
+            ));
+        }
         let mut writing = column![].spacing(0).width(Length::Fill);
         if let Some(notice) = self.tombstone_view() {
             writing = writing.push(notice);
@@ -6218,6 +6227,7 @@ mod tests {
             read_boundary: None,
             rows: Default::default(),
             error: None,
+            focus_error: None,
             history: History::Loading,
             history_revision: 0,
             load_older: None,
@@ -7342,6 +7352,7 @@ mod tests {
             read_boundary: None,
             rows: Default::default(),
             error: None,
+            focus_error: None,
             history: History::Ready,
             history_revision: 0,
             load_older: None,
@@ -7361,6 +7372,7 @@ mod tests {
             read_boundary: None,
             rows: Default::default(),
             error: None,
+            focus_error: None,
             history: History::Ready,
             history_revision: 0,
             load_older: Some(sender),
@@ -7411,6 +7423,7 @@ mod tests {
                 read_boundary: None,
                 rows: Default::default(),
                 error: None,
+                focus_error: None,
                 history: History::Ready,
                 history_revision: 1,
                 load_older: Some(sender.clone()),
@@ -7493,6 +7506,7 @@ mod tests {
             read_boundary: None,
             rows: Default::default(),
             error: None,
+            focus_error: None,
             history: History::Ready,
             history_revision: 1,
             load_older: Some(sender.clone()),

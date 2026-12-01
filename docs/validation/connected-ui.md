@@ -223,6 +223,9 @@ cargo test --locked --lib session::credentials::macos::tests::native_keychain_ro
 - Explicit event jumps show a static three-second tint/outline after visibility.
   Repeated jumps replace expiry; old callbacks cannot clear a new marker.
   Restored anchors stay unmarked; expiry changes no focus, layout, selection, or scroll.
+- Use an unavailable room event or thread reply as a notification or search destination.
+  Check that the pane explains the failed jump, keeps the composer and existing rows,
+  and displays subsequent arrivals. If the event arrives later, its notice clears.
 
 Account search: combine room, full sender ID, and inclusive UTC dates; reject invalid
 IDs/dates and reversed ranges. Filter changes cancel work and clear continuation

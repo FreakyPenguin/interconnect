@@ -119,7 +119,9 @@ impl App {
                     .is_none_or(|(generation, event)| {
                         *generation != target.generation || event != &target.event
                     })
-                || current_pane(pane, target.generation).is_some_and(|pane| pane.error.is_some())
+                || current_pane(pane, target.generation).is_some_and(|pane| {
+                    pane.error.is_some() || pane.focus_error_for(&target.event).is_some()
+                })
             {
                 // Dropping the handle cancels obsolete expiry work.
                 self.message_highlight.panes[index] = None;
@@ -236,7 +238,12 @@ mod tests {
             "explicit jumps must center rather than reuse a saved offset"
         );
         app.focus_message_event(false, "$missing".into());
-        app.model.room.as_mut().unwrap().error = Some("Not available".into());
+        app.model.room.as_mut().unwrap().focus_error =
+            Some(("$other".into(), "Not available".into()));
+        assert_eq!(app.refresh_message_highlights().units(), 0);
+        assert!(app.message_highlight.panes[0].is_some());
+        app.model.room.as_mut().unwrap().focus_error =
+            Some(("$missing".into(), "Not available".into()));
         assert_eq!(app.refresh_message_highlights().units(), 0);
         assert!(app.message_highlight.panes[0].is_none());
     }
