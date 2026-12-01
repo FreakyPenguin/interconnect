@@ -494,7 +494,7 @@ async fn desktop_sign_out_retains_failed_requests_and_retries_only_local_cleanup
     let client = Client::builder()
         .homeserver_url(server.uri())
         .request_config(RequestConfig::default().retry_limit(0))
-        .sliding_sync_version_builder(VersionBuilder::Native)
+        .sliding_sync_version_builder(VersionBuilder::Unstable)
         .build()
         .await
         .unwrap();

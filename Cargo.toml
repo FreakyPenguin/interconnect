@@ -12,11 +12,11 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 emojis = "=0.9.1"
 iced = { version = "=0.14.0", default-features = false, features = ["tokio", "wayland", "wgpu", "tiny-skia", "advanced", "canvas", "image-without-codecs", "linux-theme-detection"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
-matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "sqlite", "rustls-aws-lc-rs", "sso-login", "socks"] }
-matrix-sdk-common = { version = "=0.19.1", default-features = false }
-matrix-sdk-crypto = { version = "=0.19.1", default-features = false }
-matrix-sdk-store-encryption = { version = "=0.19.1", default-features = false }
-matrix-sdk-ui = { version = "=0.19.1", default-features = false }
+matrix-sdk = { version = "=0.20.0", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "sqlite", "rustls-aws-lc-rs", "sso-login", "socks"] }
+matrix-sdk-common = { version = "=0.20.0", default-features = false }
+matrix-sdk-crypto = { version = "=0.20.0", default-features = false }
+matrix-sdk-store-encryption = { version = "=0.20.0", default-features = false }
+matrix-sdk-ui = { version = "=0.20.0", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "process", "fs", "net", "io-util"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tracing = "0.1"

@@ -8,8 +8,8 @@ use matrix_sdk_ui::{
     room_list_service::State as RoomState,
     sync_service::{State, SyncService},
     timeline::{
-        EventItemOrigin, EventSendState, Timeline, TimelineBuilder, TimelineEventItemId,
-        TimelineFocus, TimelineItemContent,
+        EventItemOrigin, EventSendState, EventTimelineItem, Timeline, TimelineBuilder,
+        TimelineEventItemId, TimelineFocus, TimelineItemContent,
     },
 };
 use tokio::sync::{mpsc, watch};
@@ -176,11 +176,10 @@ pub struct Reaction {
     pub is_own: bool,
 }
 
-fn reactions(content: &TimelineItemContent, own_user: &matrix_sdk::ruma::UserId) -> Vec<Reaction> {
-    let mut reactions: Vec<_> = content
+fn reactions(event: &EventTimelineItem, own_user: &matrix_sdk::ruma::UserId) -> Vec<Reaction> {
+    let mut reactions: Vec<_> = event
         .reactions()
-        .into_iter()
-        .flat_map(|reactions| reactions.iter())
+        .iter()
         .filter(|(_, senders)| !senders.is_empty())
         .map(|(key, senders)| Reaction {
             key: key.clone(),
@@ -568,18 +567,19 @@ impl Composer {
                     return Err("This message cannot receive reactions".to_owned());
                 }
                 if !event
-                    .content()
                     .reactions()
-                    .and_then(|reactions| reactions.get(&key))
+                    .get(&key)
                     .is_some_and(|senders| senders.contains_key(self.0.room().own_user_id()))
                 {
                     return Ok(());
                 }
             }
-            let (cache, _lifetime) = self
-                .0
-                .room()
+            let room = self.0.room();
+            let (cache, _lifetime) = room
+                .client()
                 .event_cache()
+                .ok_or("Event cache is unavailable")?
+                .room(room.room_id())
                 .await
                 .map_err(|error| error.to_string())?;
             let related = cache
@@ -645,9 +645,8 @@ impl Composer {
                 return Err("This message cannot receive reactions".into());
             }
             if event
-                .content()
                 .reactions()
-                .and_then(|reactions| reactions.get(&key))
+                .get(&key)
                 .is_some_and(|senders| senders.contains_key(self.0.room().own_user_id()))
             {
                 return Ok(());
@@ -1761,7 +1760,7 @@ async fn view(
             // The SDK handles both room types and chooses encryption when sending.
             let focus = match &root {
                 Some(root) => TimelineFocus::Thread {
-                    root_event_id: root.parse()?,
+                    thread_id: root.parse()?,
                 },
                 None => TimelineFocus::Live {
                     // Keep thread activity in the same ordinary room view.
@@ -1811,11 +1810,12 @@ async fn view(
                         // cached; missing targets fail without an idle retry loop.
                         let room_id = room_id.parse::<matrix_sdk::ruma::OwnedRoomId>()?;
                         let event_id = target.parse::<matrix_sdk::ruma::OwnedEventId>()?;
+                        let event_cache = client.event_cache().context("Event cache is unavailable")?;
                         let cached = if let Some(root) = &root {
-                            let (cache, _guard) = client.event_cache().thread(&room_id, &root.parse::<matrix_sdk::ruma::OwnedEventId>()?).await?;
+                            let (cache, _guard) = event_cache.thread(&room_id, &root.parse::<matrix_sdk::ruma::OwnedEventId>()?).await?;
                             cache.find_event_with_relations(&event_id, None).await?.is_some()
                         } else {
-                            let (cache, _guard) = client.event_cache().room(&room_id).await?;
+                            let (cache, _guard) = event_cache.room(&room_id).await?;
                             cache.find_event(&event_id).await?.is_some()
                         };
                         ensure!(cached, "Requested message is unavailable in this conversation's history");
@@ -2033,7 +2033,7 @@ async fn timeline_rows_cached(
                     image: crate::image_media::Attachment::from_content(content),
                     download: crate::download::Attachment::from_content(content),
                     poll: crate::polls::Poll::from_event(event, &own_user),
-                    reactions: reactions(content, &own_user),
+                    reactions: reactions(event, &own_user),
                     can_react: event.event_id().is_some() && can_react(content),
                     redactable: event.event_id().is_some() && deleting::redactable(content),
                     edit_source: if event.event_id().is_some() && event.is_editable() {
@@ -2191,7 +2191,7 @@ mod tests {
             .await;
         let client = Client::builder()
             .homeserver_url(server.uri())
-            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Native)
+            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Unstable)
             .build()
             .await
             .unwrap();
@@ -2320,7 +2320,7 @@ mod tests {
                 .await
                 .unwrap();
             client.matrix_auth().restore_session(serde_json::from_value::<MatrixSession>(json!({"user_id":"@test:example.org","device_id":"TEST","access_token":"fake"})).unwrap(),Default::default()).await.unwrap();
-            client.event_cache().subscribe().unwrap();
+
             client
                 .sync_once(SyncSettings::default().timeout(Duration::ZERO))
                 .await
@@ -2436,7 +2436,7 @@ mod tests {
                     matrix_sdk_common::cross_process_lock::CrossProcessLockConfig::SingleProcess,
                 )
                 .homeserver_url("http://127.0.0.1:1")
-                .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Native)
+                .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Unstable)
                 .sqlite_store(directory.path(), Some("test-only-passphrase"))
                 .build()
                 .await
@@ -2590,7 +2590,7 @@ mod tests {
         );
         let thread = TimelineBuilder::new(&room)
             .with_focus(TimelineFocus::Thread {
-                root_event_id: event_id!("$outside").to_owned(),
+                thread_id: event_id!("$outside").to_owned(),
             })
             .build()
             .await
@@ -3025,7 +3025,7 @@ mod tests {
                 .await;
             let client = Client::builder()
                 .homeserver_url(server.uri())
-                .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Native)
+                .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Unstable)
                 .build()
                 .await
                 .unwrap();
@@ -3154,7 +3154,7 @@ mod tests {
         .unwrap();
         assert!(members.contains("!room:example.org"));
         assert!(first.room.is_none() && first.thread.is_none());
-        client.event_cache().subscribe().unwrap();
+
         let room = client
             .get_room(matrix_sdk::ruma::room_id!("!room:example.org"))
             .unwrap();
@@ -3579,7 +3579,7 @@ mod tests {
             }).mount(&server).await;
         let client = Client::builder()
             .homeserver_url(server.uri())
-            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Native)
+            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Unstable)
             .request_config(matrix_sdk::config::RequestConfig::default().retry_limit(0))
             .build()
             .await
@@ -3673,7 +3673,7 @@ mod tests {
                     matrix_sdk_common::cross_process_lock::CrossProcessLockConfig::SingleProcess,
                 )
                 .homeserver_url(server.uri())
-                .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Native)
+                .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Unstable)
                 .with_threading_support(matrix_sdk::ThreadingSupport::Enabled {
                     with_subscriptions: false,
                 })
@@ -3772,7 +3772,7 @@ mod tests {
             .await;
 
         let first = open(&server, directory.path()).await;
-        first.event_cache().subscribe().unwrap();
+
         first
             .sync_once(SyncSettings::default().timeout(Duration::ZERO))
             .await
@@ -3992,7 +3992,7 @@ mod tests {
                 matrix_sdk_common::cross_process_lock::CrossProcessLockConfig::SingleProcess,
             )
             .homeserver_url(server.uri())
-            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Native)
+            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Unstable)
             .build()
             .await
             .unwrap();

@@ -68,8 +68,7 @@ fn snapshot(
     let expected = total.min(
         room.client()
             .event_cache()
-            .config()
-            .max_pinned_events_to_load,
+            .map_or(0, |cache| cache.config().max_pinned_events_to_load),
     );
     state.send_modify(|s| {
         s.pinned = Some(Pinned {
@@ -226,7 +225,7 @@ mod tests {
             }).mount(&server).await;
         let client = Client::builder()
             .homeserver_url(server.uri())
-            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Native)
+            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Unstable)
             .request_config(matrix_sdk::config::RequestConfig::default().retry_limit(0))
             .build()
             .await
@@ -329,7 +328,7 @@ mod tests {
         }
         let client = Client::builder()
             .homeserver_url(server.uri())
-            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Native)
+            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Unstable)
             .request_config(matrix_sdk::config::RequestConfig::default().retry_limit(0))
             .build()
             .await
@@ -345,7 +344,7 @@ mod tests {
             )
             .await
             .unwrap();
-        client.event_cache().subscribe().unwrap();
+
         let event = |kind: &str, key: &str, content: serde_json::Value| {
             json!({
                 "type":kind,"state_key":key,"event_id":format!("${kind}"),

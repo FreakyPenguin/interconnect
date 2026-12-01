@@ -11,7 +11,7 @@ use matrix_sdk_ui::{
 pub async fn check(homeserver: &str) -> anyhow::Result<()> {
     let client = Client::builder()
         .homeserver_url(homeserver)
-        .sliding_sync_version_builder(VersionBuilder::DiscoverNative)
+        .sliding_sync_version_builder(VersionBuilder::DiscoverUnstable)
         .build()
         .await?;
     println!("Temporary SSO check: callback uses localhost port 8765.");

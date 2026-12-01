@@ -7,9 +7,6 @@ use std::path::Path;
 
 const MARKER: &str = "interconnect-presence-cursor-v1";
 const LEGACY_NATIVE: &str = "sliding_sync::to_device_token::v1";
-// The pinned SQLite SDK uses this KV entry for CryptoStore::next_batch_token.
-// Removing just the acknowledgement replays pending events; keys stay intact.
-const SHARED_CURSOR: &str = "next_batch_token";
 
 pub(super) async fn migrate(directory: &Path, passphrase: &str) -> anyhow::Result<()> {
     ensure!(
@@ -43,7 +40,7 @@ pub(super) async fn migrate(directory: &Path, passphrase: &str) -> anyhow::Resul
         } else {
             // Older builds had no isolated native checkpoint. Its format is
             // opaque: replay rather than guess whether a shared cursor is valid.
-            store.remove_custom_value(SHARED_CURSOR).await?;
+            store.delete_next_batch_token().await?;
         }
         Ok::<_, anyhow::Error>(())
     }
@@ -190,7 +187,8 @@ mod tests {
     async fn migrated_store_reopens_with_stock_sdk_and_the_server_receives_only_the_native_cursor()
     {
         use matrix_sdk::{
-            Client, authentication::matrix::MatrixSession, sliding_sync::VersionBuilder,
+            Client, authentication::matrix::MatrixSession,
+            ruma::api::client::sync::sync_events::msc4186::request, sliding_sync::VersionBuilder,
         };
         use serde_json::json;
         use wiremock::{
@@ -220,7 +218,7 @@ mod tests {
             .expect(1).mount(&server).await;
         let client = Client::builder()
             .homeserver_url(server.uri())
-            .sliding_sync_version_builder(VersionBuilder::Native)
+            .sliding_sync_version_builder(VersionBuilder::Unstable)
             .sqlite_store(directory.path(), Some("fixture-password"))
             .build()
             .await
@@ -240,12 +238,10 @@ mod tests {
             client.encryption().ed25519_key().await.as_deref(),
             Some(identity.as_str())
         );
-        let mut to_device =
-            matrix_sdk::ruma::api::client::sync::sync_events::v5::request::ToDevice::default();
-        to_device.enabled = Some(true);
-        let mut encryption =
-            matrix_sdk::ruma::api::client::sync::sync_events::v5::request::E2EE::default();
-        encryption.enabled = Some(true);
+        let mut to_device = request::ToDevice::default();
+        to_device.enabled = true;
+        let mut encryption = request::E2EE::default();
+        encryption.enabled = true;
         let sync = client
             .sliding_sync("migration-test")
             .unwrap()

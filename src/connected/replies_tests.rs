@@ -123,7 +123,7 @@ async fn reply_payloads_preserve_format_mentions_and_thread_scope() {
     let thread = Arc::new(
         TimelineBuilder::new(&room)
             .with_focus(TimelineFocus::Thread {
-                root_event_id: "$original".parse().unwrap(),
+                thread_id: "$original".parse().unwrap(),
             })
             .build()
             .await

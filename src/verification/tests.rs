@@ -53,7 +53,7 @@ impl Pair {
                 .await;
             let client = Client::builder()
                 .homeserver_url(server.uri())
-                .sliding_sync_version_builder(VersionBuilder::Native)
+                .sliding_sync_version_builder(VersionBuilder::Unstable)
                 .build()
                 .await
                 .unwrap();

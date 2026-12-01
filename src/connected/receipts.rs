@@ -188,7 +188,7 @@ mod tests {
             )
             .await
             .unwrap();
-        client.event_cache().subscribe().unwrap();
+
         client
             .sync_once(SyncSettings::default().timeout(Duration::ZERO))
             .await
@@ -199,7 +199,7 @@ mod tests {
         let timeline = TimelineBuilder::new(&room)
             .with_focus(if thread {
                 TimelineFocus::Thread {
-                    root_event_id: "$root".parse().unwrap(),
+                    thread_id: "$root".parse().unwrap(),
                 }
             } else {
                 TimelineFocus::Live {

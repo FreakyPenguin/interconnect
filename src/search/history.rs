@@ -279,7 +279,7 @@ mod tests {
         let client = matrix_sdk::Client::builder()
             .homeserver_url(server.uri())
             .request_config(RequestConfig::default().retry_limit(0))
-            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Native)
+            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Unstable)
             .build()
             .await
             .unwrap();

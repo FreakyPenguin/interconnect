@@ -6787,7 +6787,9 @@ mod tests {
             let client = executor.block_on(async {
                 matrix_sdk::Client::builder()
                     .homeserver_url("http://127.0.0.1:1")
-                    .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Native)
+                    .sliding_sync_version_builder(
+                        matrix_sdk::sliding_sync::VersionBuilder::Unstable,
+                    )
                     .sqlite_store(directory.path(), Some("test-only-passphrase"))
                     .build()
                     .await

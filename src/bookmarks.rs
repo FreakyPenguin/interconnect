@@ -818,8 +818,13 @@ impl Service {
     }
     async fn watch_room(&self, room: Room, state: &watch::Sender<Model>) -> anyhow::Result<()> {
         validate_room(&room).await?;
-        self.0.client.event_cache().subscribe()?;
-        let (cache, _handles) = room.event_cache().await?;
+        let (cache, _handles) = self
+            .0
+            .client
+            .event_cache()
+            .context("Room event cache unavailable")?
+            .room(room.room_id())
+            .await?;
         let (_, mut updates) = cache.subscribe().await?;
         loop {
             // Fully hydrate history and any new gaps before exposing binary

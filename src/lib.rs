@@ -108,10 +108,10 @@ pub fn init_tracing() {
 /// Compile-check the actual SDK thread API without claiming server validation.
 pub async fn thread_timeline(
     room: &matrix_sdk::Room,
-    root_event_id: matrix_sdk::ruma::OwnedEventId,
+    thread_id: matrix_sdk::ruma::OwnedEventId,
 ) -> Result<matrix_sdk_ui::timeline::Timeline, matrix_sdk_ui::timeline::Error> {
     matrix_sdk_ui::timeline::TimelineBuilder::new(room)
-        .with_focus(matrix_sdk_ui::timeline::TimelineFocus::Thread { root_event_id })
+        .with_focus(matrix_sdk_ui::timeline::TimelineFocus::Thread { thread_id })
         .build()
         .await
 }

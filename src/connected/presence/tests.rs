@@ -16,7 +16,7 @@ async fn client(server: &MockServer) -> Client {
         .await;
     let client = Client::builder()
         .homeserver_url(server.uri())
-        .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Native)
+        .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Unstable)
         .request_config(matrix_sdk::config::RequestConfig::default().retry_limit(0))
         .build()
         .await

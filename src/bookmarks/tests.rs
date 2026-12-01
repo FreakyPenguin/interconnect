@@ -72,7 +72,7 @@ impl Fixture {
         let client = Client::builder()
             .homeserver_url(server.uri())
             .request_config(matrix_sdk::config::RequestConfig::default().retry_limit(0))
-            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Native)
+            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Unstable)
             .build()
             .await
             .unwrap();
@@ -87,7 +87,6 @@ impl Fixture {
             )
             .await
             .unwrap();
-        client.event_cache().subscribe().unwrap();
         let fixture = Self {
             server,
             client,

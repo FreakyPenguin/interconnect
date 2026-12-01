@@ -223,7 +223,7 @@ mod tests {
             .await;
         let client = Client::builder()
             .homeserver_url(server.uri())
-            .sliding_sync_version_builder(VersionBuilder::Native)
+            .sliding_sync_version_builder(VersionBuilder::Unstable)
             .request_config(matrix_sdk::config::RequestConfig::default().retry_limit(0))
             .build()
             .await

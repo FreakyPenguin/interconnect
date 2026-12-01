@@ -115,7 +115,7 @@ async fn check_visibility(persistent_sliding_sync: bool, traffic: Traffic) {
     let mut builder = Client::builder()
         .homeserver_url(server.uri())
         .request_config(matrix_sdk::config::RequestConfig::default().retry_limit(0))
-        .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Native)
+        .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Unstable)
         .cross_process_store_config(
             matrix_sdk_common::cross_process_lock::CrossProcessLockConfig::SingleProcess,
         );
@@ -134,7 +134,7 @@ async fn check_visibility(persistent_sliding_sync: bool, traffic: Traffic) {
         )
         .await
         .unwrap();
-    client.event_cache().subscribe().unwrap();
+
     let sync = if persistent_sliding_sync {
         let sync = build_sync(client.clone()).await.unwrap();
         crate::sso::start_and_wait(&sync).await.unwrap();

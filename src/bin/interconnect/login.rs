@@ -720,7 +720,7 @@ mod tests {
     async fn security_fixture() -> (Model, impl std::future::Future<Output = ()>) {
         let client = matrix_sdk::Client::builder()
             .homeserver_url("https://example.org")
-            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Native)
+            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Unstable)
             .build()
             .await
             .unwrap();

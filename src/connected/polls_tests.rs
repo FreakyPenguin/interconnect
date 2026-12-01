@@ -403,7 +403,7 @@ async fn thread_creation_form_and_template_use_the_captured_sdk_thread_relation(
     let timeline = Arc::new(
         TimelineBuilder::new(fixture.timeline.room())
             .with_focus(TimelineFocus::Thread {
-                root_event_id: "$text".parse().unwrap(),
+                thread_id: "$text".parse().unwrap(),
             })
             .build()
             .await
@@ -680,7 +680,7 @@ async fn editing_thread_polls_keeps_the_original_thread_and_event() {
     let timeline = Arc::new(
         TimelineBuilder::new(fixture.timeline.room())
             .with_focus(TimelineFocus::Thread {
-                root_event_id: "$text".parse().unwrap(),
+                thread_id: "$text".parse().unwrap(),
             })
             .build()
             .await

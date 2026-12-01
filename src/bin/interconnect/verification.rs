@@ -576,7 +576,7 @@ mod tests {
     async fn reviewing_an_incoming_request_does_not_refresh_or_change_its_revision() {
         let client = matrix_sdk::Client::builder()
             .homeserver_url("https://example.org")
-            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Native)
+            .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Unstable)
             .build()
             .await
             .unwrap();
@@ -614,7 +614,7 @@ mod tests {
             // covered by the backend's two-device crypto fixtures.
             let client = matrix_sdk::Client::builder()
                 .homeserver_url("https://example.org")
-                .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Native)
+                .sliding_sync_version_builder(matrix_sdk::sliding_sync::VersionBuilder::Unstable)
                 .build()
                 .await
                 .unwrap();

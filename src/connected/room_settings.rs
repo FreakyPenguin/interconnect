@@ -288,7 +288,7 @@ mod tests {
             .sync_once(SyncSettings::default().timeout(std::time::Duration::ZERO))
             .await
             .unwrap();
-        client.event_cache().subscribe().unwrap();
+
         let room = client
             .get_room(matrix_sdk::ruma::room_id!("!room:example.org"))
             .unwrap();

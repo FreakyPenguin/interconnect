@@ -92,8 +92,11 @@ impl Poll {
                         } else {
                             0
                         },
-                        voters: visible_voters.into_iter().map(Voter::new).collect(),
-                        selected: voters.is_some_and(|v| v.iter().any(|u| u == own_user.as_str())),
+                        voters: visible_voters
+                            .into_iter()
+                            .map(|user_id| Voter::new(user_id.to_string()))
+                            .collect(),
+                        selected: voters.is_some_and(|v| v.iter().any(|u| u == own_user)),
                     }
                 })
                 .collect(),

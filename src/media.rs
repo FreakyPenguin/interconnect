@@ -463,7 +463,7 @@ mod tests {
                 matrix_sdk_common::cross_process_lock::CrossProcessLockConfig::SingleProcess,
             )
             .homeserver_url(server.uri())
-            .sliding_sync_version_builder(VersionBuilder::Native)
+            .sliding_sync_version_builder(VersionBuilder::Unstable)
             .request_config(matrix_sdk::config::RequestConfig::default().retry_limit(0))
             .sqlite_store(directory, Some("test-only-media-passphrase"))
             .build()

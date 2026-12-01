@@ -72,7 +72,7 @@ async fn run() -> anyhow::Result<()> {
             let client = matrix_sdk::Client::builder()
                 .homeserver_url(url)
                 .sliding_sync_version_builder(
-                    matrix_sdk::sliding_sync::VersionBuilder::DiscoverNative,
+                    matrix_sdk::sliding_sync::VersionBuilder::DiscoverUnstable,
                 )
                 .build()
                 .await?;

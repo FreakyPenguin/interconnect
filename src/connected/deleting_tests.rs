@@ -222,7 +222,7 @@ async fn deleting_awaits_server_errors_retries_the_same_transaction_and_updates_
     let thread = Arc::new(
         TimelineBuilder::new(&room)
             .with_focus(TimelineFocus::Thread {
-                root_event_id: event_id!("$root").to_owned(),
+                thread_id: event_id!("$root").to_owned(),
             })
             .build()
             .await
@@ -286,8 +286,8 @@ async fn deleting_awaits_server_errors_retries_the_same_transaction_and_updates_
                 .all(|row| row.key != "$reply" || !row.redactable)
     })
     .await;
-    // SDK 0.19.1 may remove a redacted reply from its thread projection because
-    // the redaction strips the thread relation. Its room placeholder remains.
+    // Redaction strips the thread relation. If the reply remains in the
+    // thread projection, its original body must no longer be visible.
     assert!(replies.iter().all(|row| row.body != "Thread reply"));
     assert!(
         composer

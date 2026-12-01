@@ -261,7 +261,7 @@ pub(crate) async fn run(
                 if subscriptions != snapshot.sources {
                     subscriptions = snapshot.sources.clone();
                     let ids: Vec<_> = subscriptions.iter().map(|id| id.as_ref()).collect();
-                    let mut settings = matrix_sdk::ruma::api::client::sync::sync_events::v5::request::RoomSubscription::default();
+                    let mut settings = matrix_sdk::ruma::api::client::sync::sync_events::msc4186::request::RoomSubscription::default();
                     settings.required_state = ROOM_TYPES
                         .iter()
                         .chain(["m.space.parent"].iter())

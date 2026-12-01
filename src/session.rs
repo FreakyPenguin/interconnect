@@ -238,7 +238,7 @@ async fn client(profile: &Profile, saved: &SavedSession) -> anyhow::Result<Clien
         })
         // Restoration must open the same local store even when offline.
         // Native support is verified by the login discovery step.
-        .sliding_sync_version_builder(VersionBuilder::Native)
+        .sliding_sync_version_builder(VersionBuilder::Unstable)
         .with_threading_support(matrix_sdk::ThreadingSupport::Enabled {
             with_subscriptions: false,
         })
@@ -264,7 +264,7 @@ pub async fn login(homeserver: &str, directory: &str) -> anyhow::Result<()> {
     // Validate capabilities before creating a persistent record or device.
     Client::builder()
         .homeserver_url(homeserver)
-        .sliding_sync_version_builder(VersionBuilder::DiscoverNative)
+        .sliding_sync_version_builder(VersionBuilder::DiscoverUnstable)
         .build()
         .await?;
     let key: [u8; 32] = rand::random();
@@ -593,7 +593,7 @@ impl DesktopSession {
         check_sign_in_cancellation(cancel)?;
         let discovery = Client::builder()
             .homeserver_url(homeserver)
-            .sliding_sync_version_builder(VersionBuilder::DiscoverNative)
+            .sliding_sync_version_builder(VersionBuilder::DiscoverUnstable)
             .build();
         let discovered = tokio::select! {
             biased;
@@ -1160,7 +1160,7 @@ mod tests {
             }))).expect(1).mount(&server).await;
         let client = Client::builder()
             .homeserver_url(server.uri())
-            .sliding_sync_version_builder(VersionBuilder::Native)
+            .sliding_sync_version_builder(VersionBuilder::Unstable)
             .build()
             .await
             .unwrap();
@@ -1222,7 +1222,7 @@ mod tests {
             let client = Client::builder()
                 .homeserver_url(server.uri())
                 .request_config(matrix_sdk::config::RequestConfig::default().retry_limit(0))
-                .sliding_sync_version_builder(VersionBuilder::Native)
+                .sliding_sync_version_builder(VersionBuilder::Unstable)
                 .build()
                 .await
                 .unwrap();
