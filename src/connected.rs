@@ -1361,6 +1361,45 @@ fn connection_status(sync: &State, rooms: &RoomState) -> &'static str {
     }
 }
 
+/// Decide whether this pane needs a new worker and clear its obsolete snapshot.
+fn reset_timeline(
+    previous: &Selection,
+    next: &Selection,
+    thread: bool,
+    state: &watch::Sender<Model>,
+) -> bool {
+    let index = usize::from(thread);
+    let conversation_changed =
+        previous.room != next.room || (thread && previous.thread != next.thread);
+    if !conversation_changed && previous.event_focus[index] == next.event_focus[index] {
+        return false;
+    }
+
+    let mut rebuild = true;
+    state.send_if_modified(|model| {
+        let slot = if thread {
+            &mut model.thread
+        } else {
+            &mut model.room
+        };
+        // After the initial search finishes, this is already the ordinary live
+        // timeline. Dropping its focus only dismisses the notice. A pending
+        // search must still be cancelled, and a stopped worker must be retried.
+        if !conversation_changed
+            && next.event_focus[index].is_none()
+            && let Some((generation, event)) = &previous.event_focus[index]
+            && let Some(pane) = slot.as_mut().filter(|pane| pane.generation == *generation)
+            && pane.error.is_none()
+            && (pane.focus_error_for(event).is_some() || !matches!(pane.history, History::Loading))
+        {
+            rebuild = false;
+            return pane.focus_error.take().is_some();
+        }
+        slot.take().is_some()
+    });
+    rebuild
+}
+
 async fn connected(
     client: &Client,
     sync: &SyncService,
@@ -1451,15 +1490,11 @@ async fn connected(
                     s.status = status.into(); true
                 }
             });
-            let room_changed = active.room != next.room || active.event_focus[0] != next.event_focus[0];
+            let room_changed = active.room != next.room;
             if room_changed {
-                // Drop the old subscriptions before constructing replacements.
-                members_view = inactive();
                 typing_view = inactive();
-                room_view = inactive();
                 pinned_view = inactive();
-                thread_view = inactive();
-                state.send_modify(|s| { s.room = None; s.thread = None; s.pinned = None; s.typing = None; });
+                state.send_modify(|s| { s.pinned = None; s.typing = None; });
             }
             if active.room != next.room || active.bookmark_rooms != next.bookmark_rooms {
                 displayed_rooms.send_replace(subscriptions::displayed_rooms(client, &next)?);
@@ -1475,12 +1510,16 @@ async fn connected(
                         typing::incoming(typing_client, typing_id, typing_generation, typing_state).await;
                     }
                 });
-                room_view = Box::pin(view(client.clone(), id.clone(), None, *generation, state.clone(), selection.clone()));
                 pinned_view = Box::pin(pinned::view(client.clone(), id.clone(), *generation, state.clone()));
             }
-            if active.thread != next.thread || active.room != next.room || active.event_focus != next.event_focus {
+            if reset_timeline(&active, &next, false, state) {
+                room_view = inactive();
+                if let Some((generation, id)) = &next.room {
+                    room_view = Box::pin(view(client.clone(), id.clone(), None, *generation, state.clone(), selection.clone()));
+                }
+            }
+            if reset_timeline(&active, &next, true, state) {
                 thread_view = inactive();
-                state.send_modify(|s| s.thread = None);
                 if let (Some((_, room)), Some((generation, root))) = (&next.room, &next.thread) {
                     thread_view = Box::pin(view(client.clone(), room.clone(), Some(root.clone()), *generation, state.clone(), selection.clone()));
                 }
@@ -2052,6 +2091,12 @@ async fn publish(
         rows = rows.len(), "Publishing timeline snapshot");
     state.send_modify(|s| {
         let pane = if thread { &mut s.thread } else { &mut s.room };
+        // The supervisor may have dismissed this jump while we projected rows.
+        let focus_error = focus_error.filter(|error| {
+            pane.as_ref()
+                .and_then(|current| current.focus_error.as_ref())
+                == Some(error)
+        });
         *pane = Some(Pane {
             generation,
             read_boundary,
@@ -2505,6 +2550,84 @@ mod tests {
         wait_for_row(&mut snapshots, false, "Message 2").await;
         worker.abort();
         assert!(worker.await.unwrap_err().is_cancelled());
+    }
+
+    #[test]
+    fn focus_changes_restart_only_the_target_pane_and_keep_its_recovered_timeline() {
+        let selection = Selection {
+            room: Some((7, "!room:example.org".into())),
+            thread: Some((8, "$root".into())),
+            members: Some(9),
+            ..Default::default()
+        };
+        let pane = |generation| Pane {
+            generation,
+            read_boundary: None,
+            rows: Arc::default(),
+            error: None,
+            focus_error: None,
+            history: History::End,
+            history_revision: 3,
+            load_older: None,
+            composer: None,
+        };
+        for thread in [false, true] {
+            let generation = if thread { 8 } else { 7 };
+            let (state, _updates) = watch::channel(Model {
+                room: Some(pane(7)),
+                thread: Some(pane(8)),
+                ..Default::default()
+            });
+            let mut focused = selection.clone();
+            focused.event_focus[usize::from(thread)] = Some((generation, "$missing".into()));
+            assert!(!reset_timeline(&selection, &focused, !thread, &state));
+            assert!(reset_timeline(&selection, &focused, thread, &state));
+            {
+                let model = state.borrow();
+                assert_eq!(model.room.is_some(), thread);
+                assert_eq!(model.thread.is_some(), !thread);
+            }
+
+            let mut recovered = pane(generation);
+            recovered.focus_error = Some(("$missing".into(), "Unavailable".into()));
+            let rows = recovered.rows.clone();
+            state.send_modify(|model| {
+                let slot = if thread {
+                    &mut model.thread
+                } else {
+                    &mut model.room
+                };
+                *slot = Some(recovered);
+            });
+            assert!(!reset_timeline(&focused, &selection, thread, &state));
+            let model = state.borrow();
+            let recovered = if thread { &model.thread } else { &model.room }
+                .as_ref()
+                .unwrap();
+            assert!(recovered.focus_error.is_none());
+            assert!(Arc::ptr_eq(&rows, &recovered.rows));
+            assert_eq!(recovered.history_revision, 3);
+            drop(model);
+
+            for (history, error) in [
+                (History::Loading, None),
+                (History::Ready, Some("Timeline subscription ended".into())),
+            ] {
+                state.send_modify(|model| {
+                    let slot = if thread {
+                        &mut model.thread
+                    } else {
+                        &mut model.room
+                    };
+                    *slot = Some(Pane {
+                        history,
+                        error,
+                        ..pane(generation)
+                    });
+                });
+                assert!(reset_timeline(&focused, &selection, thread, &state));
+            }
+        }
     }
 
     #[tokio::test]

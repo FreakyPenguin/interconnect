@@ -210,7 +210,10 @@ cargo test --locked --lib session::credentials::macos::tests::native_keychain_ro
   highlights, media, or saved reading anchors.
 - Quit/reopen older room/thread positions with a changed window size. Restore the
   event-relative offset; unavailable/deleted anchors, keys, or history fall back
-  once without retry loops. Navigation during restore rejects stale results.
+  once without retry loops. Check that falling back from an unavailable anchor
+  keeps the recovered timeline and composer. Navigation during restore rejects
+  stale results. A jump within a pane keeps the other pane, typing, pins, and
+  open People view active.
 - Check unread shortcuts in both directions, wrap/no-match cases, collapsed sections,
   and current rooms outside the filter. Account-wide actions preserve the filter;
   scoped actions obey it. Inbox flags do not determine room unread status.
