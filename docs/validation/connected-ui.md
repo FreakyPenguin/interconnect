@@ -529,3 +529,14 @@ Stage/cancel/Save 12/14/16/18 px independently of Interface size; test Reload/de
 and missing-setting 14 px. Bodies/headings/code/tables/previews change; shell/composer
 and authored media keep their own sizes. Retain copy, code state, and anchors in both
 panes. See [preference checks](ui-preferences.md#preferences).
+
+## Room subscriptions during bookmark activity
+
+With a conversation open, bookmark storage discovery and saved-message previews
+must preserve its explicit Sliding Sync subscription. Closing previews must
+release rooms that are no longer displayed while retaining the active storage
+room. A storage-room change on another device must retain the open conversation.
+
+The subscription-demand fixture covers overlapping room IDs and changes queued
+during an update. The bookmark fixtures gate cold-room metadata delivery on the
+storage subscription request and cover cancellation when its owner closes.

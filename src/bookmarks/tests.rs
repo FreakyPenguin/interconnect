@@ -148,12 +148,8 @@ async fn first_use_is_read_only_and_settles_without_a_room_or_idle_requests() {
     let fixture = Fixture::new(Vec::new()).await;
     fixture.no_account_data().await;
     let service = Service::new(fixture.client.clone());
-    let sync = matrix_sdk_ui::sync_service::SyncService::builder(fixture.client.clone())
-        .build()
-        .await
-        .unwrap();
     let (state, mut snapshots) = watch::channel(Model::default());
-    let worker = tokio::spawn(service.run_owned(sync, state));
+    let worker = tokio::spawn(service.run(state));
     tokio::time::timeout(
         Duration::from_secs(5),
         snapshots.wait_for(|model| model.bookmarks.complete),
@@ -178,16 +174,6 @@ async fn first_use_is_read_only_and_settles_without_a_room_or_idle_requests() {
     );
     worker.abort();
     let _ = worker.await;
-}
-
-impl Service {
-    async fn run_owned(
-        self,
-        sync: matrix_sdk_ui::sync_service::SyncService,
-        state: watch::Sender<Model>,
-    ) {
-        self.run(&sync, state).await;
-    }
 }
 
 #[tokio::test]
@@ -442,14 +428,9 @@ async fn first_save_creates_encrypted_private_room_waits_for_sync_and_publishes_
         })
         .mount(&fixture.server)
         .await;
-    let created = Arc::new(Notify::new());
-    let signal = created.clone();
     Mock::given(method("POST"))
         .and(path("/_matrix/client/v3/createRoom"))
-        .respond_with(move |_: &wiremock::Request| {
-            signal.notify_one();
-            ResponseTemplate::new(200).set_body_json(json!({"room_id":STORAGE}))
-        })
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"room_id":STORAGE})))
         .expect(1)
         .mount(&fixture.server)
         .await;
@@ -465,9 +446,13 @@ async fn first_save_creates_encrypted_private_room_waits_for_sync_and_publishes_
         snapshot.complete = true;
         snapshot.loading = false;
     });
+    let mut storage = service.storage_demand();
     let saving = service.clone().set(pointer("$original"), true);
     let sync_room = async {
-        created.notified().await;
+        storage
+            .wait_for(|id| id.as_ref().is_some_and(|id| id.as_str() == STORAGE))
+            .await
+            .unwrap();
         *fixture.response.lock().unwrap() = json!({"next_batch":"created","rooms":{"join":{STORAGE:room(Some(ROOM_TYPE),Vec::new())}}});
         fixture.sync().await;
     };
@@ -511,6 +496,8 @@ async fn first_save_creates_encrypted_private_room_waits_for_sync_and_publishes_
         .unwrap()
         .unwrap();
     assert_eq!(storage.room_id().as_str(), STORAGE);
+    let late_subscriber = reopened.storage_demand();
+    assert_eq!(late_subscriber.borrow().as_ref().unwrap().as_str(), STORAGE);
 }
 
 #[tokio::test]
@@ -560,27 +547,9 @@ async fn inaccessible_active_room_is_never_replaced_and_incomplete_history_canno
 #[tokio::test]
 async fn active_room_outside_the_initial_list_waits_for_subscription_metadata() {
     let fixture = Fixture::create(Vec::new(), false).await;
-    let requested = Arc::new(Notify::new());
-    let signal = requested.clone();
-    Mock::given(method("GET"))
-        .and(path_regex(".*/account_data/.*bookmarks_room"))
-        .respond_with(move |_: &wiremock::Request| {
-            signal.notify_one();
-            ResponseTemplate::new(200).set_body_json(json!({"active_bookmarks_room_id":STORAGE}))
-        })
-        .mount(&fixture.server)
-        .await;
+    fixture.account_data().await;
     let service = Service::new(fixture.client.clone());
-    let sync = matrix_sdk_ui::sync_service::SyncService::builder(fixture.client.clone())
-        .build()
-        .await
-        .unwrap();
-    service
-        .0
-        .room_list
-        .set(sync.room_list_service())
-        .ok()
-        .unwrap();
+    let mut storage = service.storage_demand();
     let lookup = async {
         service
             .storage_room(&mut Writes::default(), false)
@@ -589,7 +558,10 @@ async fn active_room_outside_the_initial_list_waits_for_subscription_metadata() 
             .unwrap()
     };
     let deliver = async {
-        requested.notified().await;
+        storage
+            .wait_for(|id| id.as_ref().is_some_and(|id| id.as_str() == STORAGE))
+            .await
+            .unwrap();
         *fixture.response.lock().unwrap() = json!({"next_batch":"outside-range","rooms":{"join":{STORAGE:room(Some(ROOM_TYPE),Vec::new())}}});
         fixture.sync().await;
     };
@@ -599,7 +571,26 @@ async fn active_room_outside_the_initial_list_waits_for_subscription_metadata() 
     .await
     .unwrap();
     assert_eq!(room.room_id().as_str(), STORAGE);
-    service.unsubscribe_storage();
+}
+
+#[tokio::test]
+async fn closing_the_subscription_owner_releases_a_cold_storage_lookup() {
+    let fixture = Fixture::create(Vec::new(), false).await;
+    fixture.account_data().await;
+    let service = Service::new(fixture.client.clone());
+    let mut storage = service.storage_demand();
+    let mut writes = Writes::default();
+    let lookup = service.storage_room(&mut writes, false);
+    let close = async move {
+        storage.wait_for(|id| id.is_some()).await.unwrap();
+        drop(storage);
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(lookup, close)
+    })
+    .await
+    .unwrap();
+    assert!(result.unwrap_err().to_string().contains("unavailable"));
 }
 
 #[tokio::test]

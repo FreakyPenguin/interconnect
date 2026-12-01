@@ -30,6 +30,7 @@ mod replies_tests;
 pub mod room_settings;
 #[cfg(test)]
 mod send_visibility_tests;
+mod subscriptions;
 pub use editing::EditSource;
 mod receipts;
 pub use receipts::ReadTarget;
@@ -1375,9 +1376,15 @@ async fn connected(
     let navigation = navigation_updates(client, state, sync);
     tokio::pin!(navigation);
     let bookmarks_service = state.borrow().bookmarks_service.clone();
+    let storage = bookmarks_service
+        .as_ref()
+        .map(crate::bookmarks::Service::storage_demand);
+    let (displayed_rooms, displayed) = watch::channel(Default::default());
+    let subscriptions = subscriptions::run(sync.room_list_service(), displayed, storage);
+    tokio::pin!(subscriptions);
     let bookmarks = async {
         if let Some(service) = bookmarks_service {
-            service.run(sync, state.clone()).await;
+            service.run(state.clone()).await;
         } else {
             pending::<()>().await;
         }
@@ -1414,7 +1421,6 @@ async fn connected(
     let mut pinned_view = inactive();
     let mut members_view = inactive();
     let mut thread_view = inactive();
-    let mut subscribed_rooms = std::collections::BTreeSet::new();
     let result = async {
         loop {
             let next = selection.borrow_and_update().clone();
@@ -1444,23 +1450,8 @@ async fn connected(
                 thread_view = inactive();
                 state.send_modify(|s| { s.room = None; s.thread = None; s.pinned = None; s.typing = None; });
             }
-            if room_changed || active.bookmark_rooms != next.bookmark_rooms {
-                // This SDK method replaces the complete set. Bookmark previews must
-                // not unsubscribe the open conversation (including its pin state).
-                let mut rooms: std::collections::BTreeSet<matrix_sdk::ruma::OwnedRoomId> = next.bookmark_rooms.iter()
-                    .filter_map(|room| room.parse::<matrix_sdk::ruma::OwnedRoomId>().ok())
-                    .filter(|id| client.get_room(id).is_none_or(|room| !crate::bookmarks::is_bookmarks_room(&room)))
-                    .collect();
-                if let Some((_, room)) = &next.room {
-                    rooms.insert(room.parse()?);
-                }
-                let ids: Vec<_> = rooms.iter().map(|room| room.as_ref()).collect();
-                let room_list = sync.room_list_service();
-                tokio::select! {
-                    _ = room_list.set_room_subscriptions(&ids) => {},
-                    changed = selection.changed() => { changed.context("UI closed")?; active = Selection::default(); continue; }
-                }
-                subscribed_rooms = rooms;
+            if active.room != next.room || active.bookmark_rooms != next.bookmark_rooms {
+                displayed_rooms.send_replace(subscriptions::displayed_rooms(client, &next)?);
             }
             if room_changed && let Some((generation, id)) = &next.room {
                 let typing_client = client.clone();
@@ -1523,6 +1514,7 @@ async fn connected(
                 _ = &mut emoji => anyhow::bail!("Emoji update stream ended"),
                 _ = &mut presence => anyhow::bail!("Presence update stream ended"),
                 _ = &mut navigation => anyhow::bail!("Navigation update stream ended"),
+                _ = &mut subscriptions => anyhow::bail!("Room subscription worker ended"),
                 _ = &mut bookmarks => anyhow::bail!("Bookmarks update stream ended"),
                 _ = &mut typing_view => typing_view = inactive(),
                 _ = &mut outgoing, if !outgoing_finished => outgoing_finished = true,
@@ -1558,8 +1550,6 @@ async fn connected(
     drop(pinned_view);
     drop(members_view);
     drop(thread_view);
-    let ids: Vec<_> = subscribed_rooms.iter().map(|room| room.as_ref()).collect();
-    sync.room_list_service().remove_room_subscriptions(&ids);
     presence::clear(state);
     result
 }

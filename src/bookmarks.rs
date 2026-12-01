@@ -6,7 +6,7 @@ use iced::futures::StreamExt;
 use matrix_sdk::{
     Client, Room,
     ruma::{
-        OwnedRoomId, OwnedTransactionId, TransactionId, api::client::room::create_room,
+        OwnedRoomId, OwnedTransactionId, RoomId, TransactionId, api::client::room::create_room,
         events::AnyGlobalAccountDataEvent, serde::Raw,
     },
 };
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    sync::{Arc, OnceLock},
+    sync::Arc,
     time::Duration,
 };
 use tokio::sync::{Mutex, Notify, watch};
@@ -88,8 +88,7 @@ struct Writes {
 }
 struct Inner {
     client: Client,
-    room_list: OnceLock<Arc<matrix_sdk_ui::room_list_service::RoomListService>>,
-    subscription: std::sync::Mutex<Option<OwnedRoomId>>,
+    storage: watch::Sender<Option<OwnedRoomId>>,
     writes: Mutex<Writes>,
     changes: Notify,
     snapshots: watch::Sender<Snapshot>,
@@ -105,8 +104,7 @@ impl Service {
     pub(crate) fn new(client: Client) -> Self {
         Self(RuntimeOwned::new(Inner {
             client,
-            room_list: OnceLock::new(),
-            subscription: std::sync::Mutex::new(None),
+            storage: watch::Sender::new(None),
             writes: Mutex::new(Writes::default()),
             changes: Notify::new(),
             snapshots: watch::channel(Snapshot {
@@ -327,26 +325,10 @@ impl Service {
         create: bool,
     ) -> anyhow::Result<Option<Room>> {
         if let Some(id) = fetch_room_id(&self.0.client).await? {
-            let mut updates = self.0.client.subscribe_to_all_room_updates();
-            self.subscribe_storage(&id).await;
-            loop {
-                if let Some(room) = self.0.client.get_room(&id) {
-                    return Ok(Some(room));
-                }
-                ensure!(
-                    self.0.room_list.get().is_some(),
-                    "The saved messages room is unavailable. It has not been replaced."
-                );
-                // A cold session may not have this room in its room-list range.
-                // The explicit subscription supplies metadata independently.
-                match updates.recv().await {
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(_) => anyhow::bail!("The saved messages room is unavailable"),
-                }
-            }
+            return self.wait_for_storage(id, |_| true).await.map(Some);
         }
         if !create {
-            self.unsubscribe_storage();
+            self.request_storage(None);
             return Ok(None);
         }
         let room = if let Some(id) = &writes.created {
@@ -389,23 +371,15 @@ impl Service {
         // create_room returns before /sync supplies the new room's state.
         // Subscribe explicitly and wait for metadata, without polling or
         // assuming the room is inside the current room-list range.
-        self.subscribe_storage(room.room_id()).await;
-        let mut updates = self.0.client.subscribe_to_all_room_updates();
-        while !is_bookmarks_room(&room) || room.join_rule().is_none() {
-            updates
-                .recv()
-                .await
-                .context("Waiting for the new bookmarks room failed")?;
-        }
+        let room = self
+            .wait_for_storage(room.room_id().to_owned(), |room| {
+                is_bookmarks_room(room) && room.join_rule().is_some()
+            })
+            .await?;
         validate_room(&room).await?;
         // Recheck after creation: another device may have won the race.
         if let Some(id) = fetch_room_id(&self.0.client).await? {
-            return self
-                .0
-                .client
-                .get_room(&id)
-                .map(Some)
-                .context("Another device selected an unavailable bookmarks room");
+            return self.wait_for_storage(id, |_| true).await.map(Some);
         }
         self.0
             .client
@@ -419,34 +393,40 @@ impl Service {
             .await?;
         Ok(Some(room))
     }
-    async fn subscribe_storage(&self, id: &matrix_sdk::ruma::RoomId) {
-        if let Some(room_list) = self.0.room_list.get() {
-            let previous = {
-                let mut current = self
-                    .0
-                    .subscription
-                    .lock()
-                    .expect("storage subscription lock");
-                if current.as_deref() == Some(id) {
-                    return;
-                }
-                current.replace(id.to_owned())
-            };
-            if let Some(previous) = previous {
-                room_list.remove_room_subscriptions(&[&previous]);
-            }
-            room_list.set_room_subscriptions(&[id]).await;
-        }
+    pub(crate) fn storage_demand(&self) -> watch::Receiver<Option<OwnedRoomId>> {
+        self.0.storage.subscribe()
     }
-    fn unsubscribe_storage(&self) {
-        let previous = self
-            .0
-            .subscription
-            .lock()
-            .expect("storage subscription lock")
-            .take();
-        if let (Some(room_list), Some(previous)) = (self.0.room_list.get(), previous) {
-            room_list.remove_room_subscriptions(&[&previous]);
+
+    fn request_storage(&self, id: Option<&RoomId>) {
+        self.0.storage.send_if_modified(|current| {
+            if current.as_deref() == id {
+                return false;
+            }
+            *current = id.map(ToOwned::to_owned);
+            true
+        });
+    }
+
+    async fn wait_for_storage(
+        &self,
+        id: OwnedRoomId,
+        ready: impl Fn(&Room) -> bool,
+    ) -> anyhow::Result<Room> {
+        let mut updates = self.0.client.subscribe_to_all_room_updates();
+        self.request_storage(Some(&id));
+        loop {
+            if let Some(room) = self.0.client.get_room(&id)
+                && ready(&room)
+            {
+                return Ok(room);
+            }
+            tokio::select! {
+                _ = self.0.storage.closed() => anyhow::bail!("The saved messages room is unavailable. It has not been replaced."),
+                update = updates.recv() => match update {
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => anyhow::bail!("The saved messages room is unavailable"),
+                }
+            }
         }
     }
 }
@@ -705,19 +685,7 @@ impl Service {
             }
         });
     }
-    pub(crate) async fn run(
-        self,
-        sync: &matrix_sdk_ui::sync_service::SyncService,
-        state: watch::Sender<Model>,
-    ) {
-        let _ = self.0.room_list.set(sync.room_list_service());
-        struct Cleanup(Service);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                self.0.unsubscribe_storage();
-            }
-        }
-        let _cleanup = Cleanup(self.clone());
+    pub(crate) async fn run(self, state: watch::Sender<Model>) {
         let changes = self.0.clone();
         let handler =
             self.0
@@ -772,7 +740,6 @@ impl Service {
                         );
                         current = id;
                         if let Some(room) = room {
-                            self.subscribe_storage(room.room_id()).await;
                             let service = self.clone();
                             let state = state.clone();
                             display = Box::pin(async move {
