@@ -195,6 +195,8 @@ cargo test --locked --lib session::credentials::macos::tests::native_keychain_ro
   room. Compare progression within a generation: snapshot coalescing and thread
   summaries can legitimately change counts. Logs narrow the failure but do not
   establish its cause. Keep captured logs outside Git.
+- In a long open room, react to a loaded message above the SDK’s initial window.
+  The reaction should appear without a new message or another navigation action.
 - Load a long history and check wheel/trackpad, scrollbar, paging, newest, and
   distant reply/search/saved/notification targets. See [performance fixtures](long-history.md).
 - Retain the visible event and pixel offset through arrivals, prepends, resize,

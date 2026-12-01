@@ -2,7 +2,7 @@
 use std::{future::pending, pin::Pin, sync::Arc, time::Duration};
 
 use anyhow::{Context, ensure};
-use iced::futures::{StreamExt, stream::BoxStream};
+use iced::futures::StreamExt;
 use matrix_sdk::Client;
 use matrix_sdk_ui::{
     room_list_service::State as RoomState,
@@ -1782,8 +1782,10 @@ async fn view(
         diagnostics.timeline(&timeline);
         let receipts = receipts::run(timeline.clone(), selection, generation, is_thread, state.clone());
         tokio::pin!(receipts);
-        let (_, updates) = timeline.subscribe().await;
-        let mut updates: BoxStream<'_, _> = Box::pin(updates);
+        // publish() projects every item, including events before the SDK's
+        // default subscriber window. Observe the same set and coalesce bursts.
+        let (_, updates) = timeline.subscribe_filter_map(|_| Some(())).await;
+        let mut updates = Box::pin(updates.map(|_| ()).ready_chunks(256));
         let (load_older, mut requests) = mpsc::channel(1);
         let mut history = History::Ready;
         let mut revision = 0;
@@ -2207,6 +2209,114 @@ mod tests {
             .await
             .unwrap();
         client
+    }
+
+    async fn sync_fixture_room(
+        server: &MockServer,
+        client: &Client,
+        token: &str,
+        timeline: serde_json::Value,
+    ) {
+        let _response = Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/sync"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "next_batch":token,"rooms":{"join":{"!room:example.org":{
+                    "state":{"events":[{"type":"m.room.member","state_key":"@test:example.org",
+                        "sender":"@test:example.org","event_id":"$member","origin_server_ts":0,
+                        "content":{"membership":"join"}}]},
+                    "timeline":timeline
+                }}}
+            })))
+            .mount_as_scoped(server)
+            .await;
+        client
+            .sync_once(matrix_sdk::config::SyncSettings::default().timeout(Duration::ZERO))
+            .await
+            .unwrap();
+    }
+
+    fn fixture_message(index: u64) -> serde_json::Value {
+        json!({"type":"m.room.message","event_id":format!("$msg{index}"),"sender":"@test:example.org",
+            "origin_server_ts":100+index,"content":{"msgtype":"m.text","body":format!("Message {index}")}})
+    }
+
+    #[tokio::test]
+    async fn reaction_to_a_displayed_row_before_the_sdk_window_reaches_the_open_view() {
+        let server = MockServer::start().await;
+        let client = navigation_client(&server).await;
+        let events: Vec<_> = (0..160).map(fixture_message).collect();
+        sync_fixture_room(
+            &server,
+            &client,
+            "one",
+            json!({"events":events,"limited":false}),
+        )
+        .await;
+        client.send_queue().set_enabled(false).await;
+        let (_control, selection) = watch::channel(Selection::default());
+        let (state, mut snapshots) = watch::channel(Model::default());
+        let worker = tokio::spawn(view(
+            client,
+            "!room:example.org".into(),
+            None,
+            1,
+            state,
+            selection,
+        ));
+        let pane = tokio::time::timeout(
+            Duration::from_secs(5),
+            snapshots.wait_for(|model| {
+                model
+                    .room
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.history, History::Ready))
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .room
+        .clone()
+        .unwrap();
+        let event_id = pane
+            .rows
+            .iter()
+            .find(|row| row.can_react)
+            .unwrap()
+            .event_id
+            .clone()
+            .unwrap();
+        let timeline = &pane.composer.unwrap().0;
+        let (window, _) = timeline.subscribe().await;
+        assert!(
+            window
+                .iter()
+                .filter_map(|i| i.as_event())
+                .all(|e| e.event_id().is_none_or(|id| id.as_str() != event_id))
+        );
+        timeline
+            .toggle_reaction(
+                &TimelineEventItemId::EventId(event_id.parse().unwrap()),
+                "✅",
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            snapshots.wait_for(|model| {
+                model.room.as_ref().is_some_and(|p| {
+                    p.rows.iter().any(|row| {
+                        row.event_id.as_ref() == Some(&event_id)
+                            && row.reactions.iter().any(|r| r.is_own && r.key == "✅")
+                    })
+                })
+            }),
+        )
+        .await
+        .expect("isolated reaction must update the older row")
+        .unwrap();
+        worker.abort();
+        assert!(worker.await.unwrap_err().is_cancelled());
     }
 
     #[tokio::test]
