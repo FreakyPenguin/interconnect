@@ -12,7 +12,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 emojis = "=0.9.1"
 iced = { version = "=0.14.0", default-features = false, features = ["tokio", "wayland", "wgpu", "tiny-skia", "advanced", "canvas", "image-without-codecs", "linux-theme-detection"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
-matrix-sdk = { version = "=0.20.0", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "sqlite", "rustls-aws-lc-rs", "sso-login", "socks"] }
+matrix-sdk = { version = "=0.20.0", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "bundled-sqlite", "rustls-aws-lc-rs", "sso-login", "socks"] }
 matrix-sdk-common = { version = "=0.20.0", default-features = false }
 matrix-sdk-crypto = { version = "=0.20.0", default-features = false }
 matrix-sdk-store-encryption = { version = "=0.20.0", default-features = false }
@@ -74,8 +74,19 @@ opt-level = 2
 [profile.dev.package.tiny-skia]
 opt-level = 2
 
-# Iced 0.14 has no public switch for the editor's blink timer.
 [patch.crates-io]
+# Upstream main on 2026-12-05, including timeline cache-lag and HTTP/2 recovery fixes.
+# Keep the SDK crates on one revision; see docs/development.md#matrix-sdk-revision.
+matrix-sdk = { git = "https://github.com/matrix-org/matrix-rust-sdk.git", rev = "190527d7f31d5b5b75b23f3fc03ef9210a4c50ae" }
+matrix-sdk-base = { git = "https://github.com/matrix-org/matrix-rust-sdk.git", rev = "190527d7f31d5b5b75b23f3fc03ef9210a4c50ae" }
+matrix-sdk-common = { git = "https://github.com/matrix-org/matrix-rust-sdk.git", rev = "190527d7f31d5b5b75b23f3fc03ef9210a4c50ae" }
+matrix-sdk-crypto = { git = "https://github.com/matrix-org/matrix-rust-sdk.git", rev = "190527d7f31d5b5b75b23f3fc03ef9210a4c50ae" }
+matrix-sdk-indexeddb = { git = "https://github.com/matrix-org/matrix-rust-sdk.git", rev = "190527d7f31d5b5b75b23f3fc03ef9210a4c50ae" }
+matrix-sdk-sqlite = { git = "https://github.com/matrix-org/matrix-rust-sdk.git", rev = "190527d7f31d5b5b75b23f3fc03ef9210a4c50ae" }
+matrix-sdk-store-encryption = { git = "https://github.com/matrix-org/matrix-rust-sdk.git", rev = "190527d7f31d5b5b75b23f3fc03ef9210a4c50ae" }
+matrix-sdk-ui = { git = "https://github.com/matrix-org/matrix-rust-sdk.git", rev = "190527d7f31d5b5b75b23f3fc03ef9210a4c50ae" }
+
+# Iced 0.14 has no public switch for the editor's blink timer.
 iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
 cosmic-text = { path = "vendor/cosmic-text" }
 iced_widget = { path = "vendor/iced_widget" }

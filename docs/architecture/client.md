@@ -2,8 +2,9 @@
 
 ## Dependencies and rendering
 
-Iced 0.14 and matrix-sdk/matrix-sdk-ui 0.20.0 are pinned in
-[Cargo.toml](../../Cargo.toml) and [Cargo.lock](../../Cargo.lock). The SDK owns
+Iced 0.14 and a Matrix SDK upstream snapshot (with `0.20.0` package versions) are
+pinned in [Cargo.toml](../../Cargo.toml) and [Cargo.lock](../../Cargo.lock).
+See the [SDK revision](../development.md#matrix-sdk-revision). The SDK owns
 native sliding sync, encrypted SQLite persistence, E2EE, and room-key requests
 under its trust policy. Linux uses Wayland; native sliding sync is required.
 

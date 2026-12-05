@@ -44,6 +44,32 @@ selector glyph must have zero advance and no visible pixels. They use the instal
 color emoji font (and skip raster checks when none is available), so Linux/Noto
 results do not establish Apple Color Emoji behavior; macOS CI covers that font.
 
+## Matrix SDK revision
+
+The Matrix SDK crates are patched to upstream `main` at
+[`190527d7f31d5b5b75b23f3fc03ef9210a4c50ae`](https://github.com/matrix-org/matrix-rust-sdk/commit/190527d7f31d5b5b75b23f3fc03ef9210a4c50ae)
+(2026-12-05 snapshot), retaining their `0.20.0` package versions. All SDK patches
+in `Cargo.toml` must use the same full revision; commit `Cargo.lock` alongside
+revision changes. Cargo fetches upstream into its cache; no SDK sources are vendored.
+
+Enable the SDK's `bundled-sqlite` feature: this snapshot calls
+`sqlite3_set_clientdata`, which Debian Bookworm's system SQLite 3.40.1 does not
+provide. The first build with system SQLite failed at link time. Bundling supplies
+the SQLite version expected by `rusqlite` on Linux and macOS without requiring a
+system-library upgrade.
+
+This snapshot includes the timeline cache-lag replay fix
+([#7570](https://github.com/matrix-org/matrix-rust-sdk/pull/7570)) and HTTP/2 dead
+connection detection
+([#7548](https://github.com/matrix-org/matrix-rust-sdk/pull/7548)), plus other
+upstream changes since the release. Run the locked build, format, Clippy, and
+workspace tests above when changing this pin. Passing automated checks does not
+establish that the intermittent missing-message report is fixed: use the
+[timeline checks](validation/connected-ui.md#navigation-and-timelines) and
+[idle measurements](validation/idle-resources.md) with an authorized test profile.
+The snapshot sends HTTP/2 keep-alive pings every 10 seconds, including while idle;
+include this network activity when comparing connected idle wakeups.
+
 ## Running the client
 
 ```sh

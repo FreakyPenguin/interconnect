@@ -8,6 +8,11 @@ operation deadlines, dirty-draft debounce, and explicitly playing GIFs schedule
 work only while needed. Carets are static. Stopping playback, closing a view, or
 ending a session must cancel its associated work.
 
+The pinned [SDK snapshot](../development.md#matrix-sdk-revision) sends HTTP/2
+keep-alive pings every 10 seconds, including on idle connections. This is network
+liveness work, separate from UI redraws; account for it in connected wakeup
+comparisons. Demo has no SDK connection and cannot measure this activity.
+
 Verified connected sessions make one bounded room-key prefetch pass after room
 discovery and the checked completion-dialog choice. Unchecking skips it for the
 session; already verified restores retain the automatic startup pass.
