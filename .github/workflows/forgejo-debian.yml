@@ -66,19 +66,24 @@ jobs:
           test "$(dpkg-deb --field "$package" Architecture)" = amd64
           version="$(dpkg-deb --field "$package" Version)"
           dpkg --validate-version "$version"
-          if ! status=$(curl --fail-with-body --silent --show-error \
-            --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 \
+          response_file="$RUNNER_TEMP/forgejo-upload.txt"
+          : > "$response_file"
+          # Check HTTP errors below so --retry-all-errors retries transport failures
+          # and curl's transient HTTP statuses, without retrying e.g. 401 or 409.
+          if ! status=$(curl --silent --show-error \
+            --retry 2 --retry-all-errors --retry-delay 5 --retry-max-time 180 \
+            --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 \
             --header "Authorization: token $FORGEJO_REPO_TOKEN" \
-            --upload-file "$package" --output "$RUNNER_TEMP/forgejo-upload.txt" \
+            --upload-file "$package" --output "$response_file" \
             --write-out '%{http_code}' \
             "https://git.famkaufmann.info/api/packages/interconnect/debian/pool/$CHANNEL/main/upload"); then
             echo "Forgejo upload failed (HTTP $status)" >&2
-            cat "$RUNNER_TEMP/forgejo-upload.txt" >&2
+            if [[ -s "$response_file" ]]; then cat "$response_file" >&2; fi
             exit 1
           fi
           if [[ "$status" != 201 ]]; then
             echo "Forgejo upload returned HTTP $status; expected 201" >&2
-            cat "$RUNNER_TEMP/forgejo-upload.txt" >&2
+            if [[ -s "$response_file" ]]; then cat "$response_file" >&2; fi
             exit 1
           fi
           echo "Published interconnect $version (amd64) to $CHANNEL" >> "$GITHUB_STEP_SUMMARY"
