@@ -1890,117 +1890,132 @@ async fn view(
         let timeline = Arc::new(timeline);
         diagnostics.timeline(&timeline);
         let receipts = receipts::run(timeline.clone(), selection, generation, is_thread, state.clone());
-        tokio::pin!(receipts);
-        // publish() projects every item, including events before the SDK's
-        // default subscriber window. Observe the same set and coalesce bursts.
-        let (_, updates) = timeline.subscribe_filter_map(|_| Some(())).await;
-        let mut updates = Box::pin(updates.map(|_| ()).ready_chunks(256));
-        let (load_older, mut requests) = mpsc::channel(1);
-        let mut history = History::Ready;
-        let mut revision = 0;
-        // Explicit event navigation uses the ordinary live/thread timeline. Load the
-        // intervening history asynchronously, plus one page before the target so
-        // its first stable layout has enough context to center it.
-        let initial_history = async {
-            let parsed = target.as_deref().map(str::parse::<matrix_sdk::ruma::OwnedEventId>);
-            let target = match parsed.transpose() {
-                Ok(target) => target,
-                Err(_) => return Ok(Some("The requested message has an invalid event ID.".into())),
-            };
-            let mut pages = 0;
-            loop {
-                let had_target = if let Some(target) = &target {
-                    timeline.item_by_event_id(target).await.is_some()
-                } else { false };
-                revision += 1;
-                history = load_history(
-                    &timeline, generation, is_thread, revision, &mut updates, &state, &load_older,
-                ).await?;
-                pages += 1;
-                if let Some(target) = &target {
-                    let found = timeline.item_by_event_id(target).await.is_some();
-                    if had_target || (found && matches!(history, History::End)) { break; }
-                    if matches!(history, History::End) {
-                        // Cache pagination can finish before the timeline projection.
-                        // Continue delivering rows while waiting for the cached event.
-                        match target_is_cached(&timeline, root.as_deref(), target).await {
-                            Ok(true) => {}
-                            Ok(false) => return Ok(Some(
-                                "The requested message is unavailable in this conversation's history.".into(),
-                            )),
-                            Err(error) => return Ok(Some(format!(
-                                "Could not find the requested message: {error:#}"
-                            ))),
-                        }
-                        while timeline.item_by_event_id(target).await.is_none() {
-                            ensure!(updates.next().await.is_some(), "Timeline subscription ended");
-                            publish(
-                                &timeline, generation, is_thread, revision, &History::Loading, &state, &load_older,
-                            ).await;
-                        }
-                        break;
-                    }
-                    if let History::Failed(error) = &history {
-                        return Ok(Some(format!("Could not load the requested message: {error}")));
-                    }
-                } else {
-                    let loaded_events = timeline.items().await.iter()
-                        .filter(|item| item.as_event().is_some()).count();
-                    if !matches!(history, History::Ready)
-                        || pages >= if is_thread { INITIAL_THREAD_PAGES } else { 1 }
-                        || loaded_events >= INITIAL_THREAD_EVENTS
-                    { break; }
-                }
-            }
-            Ok::<Option<String>, anyhow::Error>(None)
-        };
-        let focus_error = if target.is_some() {
-            match tokio::time::timeout(Duration::from_secs(60), initial_history).await {
-                Ok(result) => result?,
-                Err(_) => Some("Loading history around the requested message timed out.".into()),
-            }
-        } else {
-            initial_history.await?
-        };
-        publish(&timeline, generation, is_thread, revision, &history, &state, &load_older).await;
-        let mut history_gap = Box::pin(wait_for_history_gap(&timeline));
-        if let (Some(event), Some(reason)) = (target, focus_error) {
-            state.send_if_modified(|model| {
-                let pane = if is_thread { &mut model.thread } else { &mut model.room };
-                let Some(pane) = pane.as_mut().filter(|pane| pane.generation == generation) else {
-                    return false;
+        // Receipt decisions can hold the SDK timeline's read lock while awaiting
+        // the store. Keep polling them while snapshots and history run: an SDK
+        // writer queued behind the receipt also blocks subsequent snapshot reads.
+        let snapshots = async {
+            // publish() projects every item, including events before the SDK's
+            // default subscriber window. Observe the same set and coalesce bursts.
+            let (_, updates) = timeline.subscribe_filter_map(|_| Some(())).await;
+            let mut updates = Box::pin(updates.map(|_| ()).ready_chunks(256).inspect(|batch| {
+                tracing::debug!(target: "interconnect::timeline", generation, thread = is_thread,
+                    diffs = batch.len(), "Received SDK timeline updates");
+            }));
+            let (load_older, mut requests) = mpsc::channel(1);
+            let mut history = History::Ready;
+            let mut revision = 0;
+            // Explicit event navigation uses the ordinary live/thread timeline. Load the
+            // intervening history asynchronously, plus one page before the target so
+            // its first stable layout has enough context to center it.
+            let initial_history = async {
+                let parsed = target.as_deref().map(str::parse::<matrix_sdk::ruma::OwnedEventId>);
+                let target = match parsed.transpose() {
+                    Ok(target) => target,
+                    Err(_) => return Ok(Some("The requested message has an invalid event ID.".into())),
                 };
-                if pane.rows.iter().any(|row| row.event_id.as_ref() == Some(&event)) {
-                    return false;
-                }
-                pane.focus_error = Some((event, reason));
-                true
-            });
-        }
-        loop {
-            tokio::select! {
-                _ = &mut receipts => break,
-                () = &mut history_gap, if !is_thread && matches!(history, History::End) => {
-                    history = History::Ready;
+                let mut pages = 0;
+                loop {
+                    let had_target = if let Some(target) = &target {
+                        timeline.item_by_event_id(target).await.is_some()
+                    } else { false };
                     revision += 1;
-                    history_gap.set(wait_for_history_gap(&timeline));
-                }
-                update = updates.next() => {
-                    ensure!(update.is_some(), "Timeline subscription ended");
-                }
-                Some(requested_revision) = requests.recv() => {
-                    if requested_revision == revision && !matches!(history, History::End) {
-                        revision += 1;
-                        history = load_history(&timeline, generation, is_thread, revision, &mut updates, &state, &load_older).await?;
+                    history = load_history(
+                        &timeline, generation, is_thread, revision, &mut updates, &state, &load_older,
+                    ).await?;
+                    pages += 1;
+                    if let Some(target) = &target {
+                        let found = timeline.item_by_event_id(target).await.is_some();
+                        if had_target || (found && matches!(history, History::End)) { break; }
+                        if matches!(history, History::End) {
+                            // Cache pagination can finish before the timeline projection.
+                            // Continue delivering rows while waiting for the cached event.
+                            match target_is_cached(&timeline, root.as_deref(), target).await {
+                                Ok(true) => {}
+                                Ok(false) => return Ok(Some(
+                                    "The requested message is unavailable in this conversation's history.".into(),
+                                )),
+                                Err(error) => return Ok(Some(format!(
+                                    "Could not find the requested message: {error:#}"
+                                ))),
+                            }
+                            while timeline.item_by_event_id(target).await.is_none() {
+                                ensure!(updates.next().await.is_some(), "Timeline subscription ended");
+                                publish(
+                                    &timeline, generation, is_thread, revision, &History::Loading, &state, &load_older,
+                                ).await;
+                            }
+                            break;
+                        }
+                        if let History::Failed(error) = &history {
+                            return Ok(Some(format!("Could not load the requested message: {error}")));
+                        }
+                    } else {
+                        let loaded_events = timeline.items().await.iter()
+                            .filter(|item| item.as_event().is_some()).count();
+                        if !matches!(history, History::Ready)
+                            || pages >= if is_thread { INITIAL_THREAD_PAGES } else { 1 }
+                            || loaded_events >= INITIAL_THREAD_EVENTS
+                        { break; }
                     }
                 }
-            }
+                Ok::<Option<String>, anyhow::Error>(None)
+            };
+            let focus_error = if target.is_some() {
+                match tokio::time::timeout(Duration::from_secs(60), initial_history).await {
+                    Ok(result) => result?,
+                    Err(_) => Some("Loading history around the requested message timed out.".into()),
+                }
+            } else {
+                initial_history.await?
+            };
             publish(&timeline, generation, is_thread, revision, &history, &state, &load_older).await;
+            let mut history_gap = Box::pin(wait_for_history_gap(&timeline));
+            if let (Some(event), Some(reason)) = (target, focus_error) {
+                state.send_if_modified(|model| {
+                    let pane = if is_thread { &mut model.thread } else { &mut model.room };
+                    let Some(pane) = pane.as_mut().filter(|pane| pane.generation == generation) else {
+                        return false;
+                    };
+                    if pane.rows.iter().any(|row| row.event_id.as_ref() == Some(&event)) {
+                        return false;
+                    }
+                    pane.focus_error = Some((event, reason));
+                    true
+                });
+            }
+            loop {
+                tokio::select! {
+                    () = &mut history_gap, if !is_thread && matches!(history, History::End) => {
+                        history = History::Ready;
+                        revision += 1;
+                        history_gap.set(wait_for_history_gap(&timeline));
+                    }
+                    update = updates.next() => {
+                        ensure!(update.is_some(), "Timeline subscription ended");
+                    }
+                    Some(requested_revision) = requests.recv() => {
+                        if requested_revision == revision && !matches!(history, History::End) {
+                            revision += 1;
+                            history = load_history(&timeline, generation, is_thread, revision, &mut updates, &state, &load_older).await?;
+                        }
+                    }
+                }
+                publish(&timeline, generation, is_thread, revision, &history, &state, &load_older).await;
+            }
+        };
+        tokio::select! {
+            result = snapshots => result,
+            _ = receipts => {
+                tracing::debug!(target: "interconnect::timeline", generation, thread = is_thread,
+                    "Timeline view exited with its receipt worker");
+                Ok(())
+            }
         }
-        Ok(())
     }
     .await;
     if let Err(error) = result {
+        tracing::debug!(target: "interconnect::timeline", generation, thread = is_thread,
+            "Timeline view failed");
         state.send_modify(|s| {
             let pane = if is_thread {
                 &mut s.thread
@@ -2071,23 +2086,43 @@ async fn load_history(
         Duration::from_secs(30),
         timeline.paginate_backwards(HISTORY_PAGE_SIZE),
     );
-    tokio::pin!(page);
-    loop {
-        tokio::select! {
-            result = &mut page => return Ok(match result {
-                Ok(Ok(true)) => History::End,
-                Ok(Ok(false)) => History::Ready,
-                Ok(Err(error)) => History::Failed(error.to_string()),
-                Err(_) => History::Failed("History loading timed out".into()),
-            }),
-            update = updates.next() => {
-                ensure!(update.is_some(), "Timeline subscription ended");
-                publish(timeline, generation, thread, revision, &History::Loading, state, load_older).await;
-            }
+    // Keep polling the page and its deadline while publishing interim snapshots.
+    let snapshots = async {
+        loop {
+            ensure!(
+                updates.next().await.is_some(),
+                "Timeline subscription ended"
+            );
+            publish(
+                timeline,
+                generation,
+                thread,
+                revision,
+                &History::Loading,
+                state,
+                load_older,
+            )
+            .await;
         }
+    };
+    tokio::select! {
+        result = page => Ok(match result {
+            Ok(Ok(true)) => History::End,
+            Ok(Ok(false)) => History::Ready,
+            Ok(Err(error)) => History::Failed(error.to_string()),
+            Err(_) => History::Failed("History loading timed out".into()),
+        }),
+        result = snapshots => result,
     }
 }
 
+#[tracing::instrument(
+    name = "timeline_snapshot",
+    target = "interconnect::timeline",
+    level = "debug",
+    skip_all,
+    fields(generation = generation, thread = thread, revision = revision, loading = matches!(history, History::Loading))
+)]
 async fn publish(
     timeline: &Arc<Timeline>,
     generation: u64,
@@ -2097,6 +2132,7 @@ async fn publish(
     state: &watch::Sender<Model>,
     load_older: &mpsc::Sender<u64>,
 ) {
+    tracing::debug!(target: "interconnect::timeline", "Preparing timeline snapshot");
     let (previous, boundary, focus_error) = {
         let model = state.borrow();
         let pane = if thread { &model.thread } else { &model.room };
@@ -2124,7 +2160,7 @@ async fn publish(
     let rows = timeline_rows_cached(timeline, previous).await;
     let focus_error = focus_error
         .filter(|(event, _)| !rows.iter().any(|row| row.event_id.as_ref() == Some(event)));
-    tracing::debug!(target: "interconnect::timeline", generation, thread,
+    tracing::debug!(target: "interconnect::timeline",
         rows = rows.len(), "Publishing timeline snapshot");
     state.send_modify(|s| {
         let pane = if thread { &mut s.thread } else { &mut s.room };
@@ -2147,6 +2183,7 @@ async fn publish(
                 .then(|| load_older.clone()),
         });
     });
+    tracing::debug!(target: "interconnect::timeline", "Published timeline snapshot");
 }
 
 pub(crate) async fn timeline_rows(timeline: &Timeline) -> Vec<MessageRow> {
@@ -2157,7 +2194,9 @@ async fn timeline_rows_cached(
     timeline: &Timeline,
     previous: Arc<Vec<MessageRow>>,
 ) -> Vec<MessageRow> {
+    tracing::debug!(target: "interconnect::timeline", "Reading SDK timeline items");
     let items = timeline.items().await;
+    tracing::debug!(target: "interconnect::timeline", items = items.len(), "Read SDK timeline items");
     let own_user = timeline.room().own_user_id().to_owned();
     let room_id = timeline.room().room_id().to_string();
     let queue = timeline.room().send_queue();
@@ -2313,6 +2352,7 @@ async fn timeline_rows_cached(
     } else {
         project()
     };
+    tracing::debug!(target: "interconnect::timeline", rows = rows.len(), "Projected SDK timeline items");
     // Resolve each distinct voter/reactor once per snapshot from local room state only.
     // This runs in the cancellable timeline worker, never on the UI thread.
     let mut names = std::collections::HashMap::<String, String>::new();

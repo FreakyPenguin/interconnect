@@ -188,13 +188,34 @@ cargo test --locked --lib session::credentials::macos::tests::native_keychain_ro
   Run `cargo test --locked --lib connected::send_visibility_tests` in both the
   default profile and with `--release`; Debian packages use optimized release
   builds. Record the package's commit suffix when comparing it with a local build.
-  For a future authorized diagnostic run, `RUST_LOG=off,interconnect::timeline=debug`
-  logs generation numbers and row counts at snapshot publication, UI application,
-  and projection rebuild. These trace points contain no Matrix IDs or message
-  text and add no polling. Compare the stages before switching away from a stale
-  room. Compare progression within a generation: snapshot coalescing and thread
-  summaries can legitimately change counts. Logs narrow the failure but do not
-  establish its cause. Keep captured logs outside Git.
+  For a connected diagnostic run, build with `cargo build --locked --bin interconnect`
+  and launch with the following filter to capture the SDK's cache-to-timeline
+  updates and send confirmations alongside the Interconnect timeline stages.
+
+  ```sh
+  RUST_LOG=off,interconnect=debug,matrix_sdk_ui::timeline::tasks=trace,matrix_sdk::room::futures=info \
+    ./target/debug/interconnect > /tmp/interconnect-timeline.log 2>&1
+  ```
+
+  Note the time if a row goes missing and capture the log before switching rooms.
+  Follow the same pane generation from receipt of SDK updates through reading
+  SDK items, publishing the snapshot, applying it in the UI, and rebuilding the
+  projection. If updates arrive and logging stops at "Reading SDK timeline items",
+  the SDK item read is pending. If the read completes, "Projected SDK timeline
+  items" distinguishes row projection from the local member lookups that follow.
+  If publication completes, check whether the UI applies that snapshot.
+  History loading can also publish snapshots. Counts can change because
+  snapshots coalesce and thread summaries affect projection. The Interconnect
+  timeline trace points contain no Matrix IDs or message text and add no polling.
+  SDK lines can contain Matrix IDs. Keep captured logs outside Git.
+  A December 7 capture showed six SDK item reads that stayed pending after a
+  cache update until navigation or the end of the log. The view now continues
+  polling receipt work during snapshot publication and keeps in-flight
+  pagination running during intermediate snapshots. This removes a possible
+  lock cycle in which paused receipt work holds the timeline read lock, an SDK
+  writer queues behind it, and the snapshot then queues behind that writer.
+  Live validation is still needed. Repeat the check just after opening a room,
+  while the initial history page and read receipts can overlap with sync.
 - In a long open room, react to a loaded message above the SDK’s initial window.
   The reaction should appear without a new message or another navigation action.
 - Load a long history and check wheel/trackpad, scrollbar, paging, newest, and
