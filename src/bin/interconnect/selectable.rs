@@ -177,40 +177,40 @@ fn position(body: &str, offset: usize) -> iced::advanced::text::editor::Position
         column: prefix.rsplit('\n').next().unwrap_or("").len(),
     }
 }
-// The editor exposes raw word/line anchors through cursor(), but its copy()
-// expands them. Normalize to explicit logical positions so the timeline can
-// preserve exactly the same selection across later layouts.
 fn normalize_selection(content: &mut text_editor::Content) {
-    use iced::advanced::text::editor::{Cursor, Position};
-    let Some(selected) = content.selection().filter(|text| !text.is_empty()) else {
-        return;
-    };
-    let lines: Vec<_> = content.lines().map(|line| line.text.into_owned()).collect();
-    let position = content.cursor().position;
-    let offset = lines
-        .iter()
-        .take(position.line)
-        .map(|line| line.len() + 1)
-        .sum::<usize>()
-        + position.column;
-    let normalized = lines.join("\n");
-    if let Some((begin, _)) = normalized
-        .match_indices(&selected)
-        .find(|(begin, _)| *begin <= offset && offset <= *begin + selected.len())
-    {
-        let logical = |offset: usize| {
-            let prefix = &normalized[..offset];
-            Position {
-                line: prefix.bytes().filter(|byte| *byte == b'\n').count(),
-                column: prefix.rsplit('\n').next().unwrap_or("").len(),
-            }
-        };
-        let cursor = Cursor {
-            position: logical(begin + selected.len()),
-            selection: Some(logical(begin)),
-        };
+    if let Some(cursor) = explicit_selection(content) {
         content.move_to(cursor);
     }
+}
+
+// The editor exposes raw word/line anchors through cursor(), but its copy()
+// expands them. Resolve the visible selection to explicit logical positions.
+pub(super) fn explicit_selection(content: &text_editor::Content) -> Option<text_editor::Cursor> {
+    use iced::advanced::text::editor::{Cursor, Position};
+    let cursor = content.cursor();
+    let anchor = cursor.selection?;
+    let selected = content.selection().filter(|text| !text.is_empty())?;
+    let lines: Vec<_> = content.lines().map(|line| line.text.into_owned()).collect();
+    let offset = |position: Position| {
+        lines
+            .iter()
+            .take(position.line)
+            .map(|line| line.len() + 1)
+            .sum::<usize>()
+            + position.column
+    };
+    let active = offset(cursor.position);
+    let anchor = offset(anchor);
+    let start = active.min(anchor);
+    let end = active.max(anchor);
+    let normalized = lines.join("\n");
+    let begin = (end.saturating_sub(selected.len())..=start).find(|&offset| {
+        normalized.get(offset..offset + selected.len()) == Some(selected.as_str())
+    })?;
+    Some(Cursor {
+        position: position(&normalized, begin + selected.len()),
+        selection: Some(position(&normalized, begin)),
+    })
 }
 #[derive(Clone, Debug)]
 enum ReadAction {

@@ -116,6 +116,8 @@ See [notification behavior](settings.md#notifications-and-recent-history).
 | Escape while editing | Escape while editing | Cancel and restore unsent draft. |
 | Page Up / Page Down | Page Up / Page Down (Fn+Up / Fn+Down) | Scroll associated timeline. |
 | Ctrl+C/X/V/A | Cmd+C/X/V/A | Copy/cut/paste/select all. |
+| Ctrl+Z | Cmd+Z | Undo a local composer edit. |
+| Ctrl+Shift+Z or Ctrl+Y | Cmd+Shift+Z | Redo a local composer edit. |
 | Ctrl+Left/Right | Option+Left/Right | Move by word; Shift selects. |
 | Ctrl+Backspace/Delete | Option+Backspace/Delete | Delete preceding/following word. |
 | Home / End | Cmd+Left/Right | Move to line start/end; Shift selects. |

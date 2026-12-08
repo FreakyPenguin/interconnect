@@ -236,7 +236,7 @@ impl App {
                             draft.markdown.mentions.clear();
                             draft.markdown.mention_links.clear();
                             draft.markdown.named_mentions.clear();
-                            draft.content = iced::widget::text_editor::Content::new();
+                            draft.clear_composer_text();
                             draft.markdown.clear_preview();
                             draft.error = None;
                             self.refresh_demo();

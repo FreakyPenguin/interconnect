@@ -77,6 +77,19 @@ pub(super) fn editing_binding(
 }
 
 impl App {
+    pub(super) fn composer_edit_allowed(&self, key: &DraftKey) -> bool {
+        self.room_can_compose(&key.room)
+            && self.draft_key(key.root.is_some()).as_ref() == Some(key)
+            && self.drafts.get(key).is_some_and(|draft| !draft.pending)
+    }
+
+    pub(super) fn composer_text_edited(&mut self, key: &DraftKey) -> iced::Task<Message> {
+        self.drafts.get_mut(key).unwrap().markdown.clear_preview();
+        self.typing_edited(key);
+        self.refresh_emoji_completion(key);
+        self.refresh_user_completion(key)
+    }
+
     pub(super) fn native_edit(
         &mut self,
         key: DraftKey,
@@ -87,24 +100,27 @@ impl App {
             || self.composing
             || !self.context_menu_allowed()
             || self.context_menu.is_some()
-            || !self.room_can_compose(&key.room)
-            || (self.draft_key(false).as_ref() != Some(&key)
-                && self.draft_key(true).as_ref() != Some(&key))
-            || self.drafts.get(&key).is_none_or(|draft| draft.pending)
+            || !self.composer_edit_allowed(&key)
         {
             return iced::Task::none();
         }
-        let prepared = command.prepare(&mut self.drafts.get_mut(&key).unwrap().content);
-        let task = if let Some(action) = prepared.edit.clone() {
-            // Keep message edits, mention bindings, typing and persistence on the
-            // same guarded path as ordinary editor actions.
-            self.update(Message::Edit(key.clone(), action))
+        let changed = self
+            .drafts
+            .get_mut(&key)
+            .unwrap()
+            .edit_with_history(None, |draft| {
+                let prepared = command.prepare(&mut draft.content);
+                if let Some(action) = prepared.edit.clone() {
+                    draft.apply_text_edit(action);
+                }
+                prepared.finish(&mut draft.content);
+            });
+        if changed {
+            self.composer_text_edited(&key)
         } else {
-            iced::Task::none()
-        };
-        prepared.finish(&mut self.drafts.get_mut(&key).unwrap().content);
-        self.refresh_emoji_completion(&key);
-        iced::Task::batch([task, self.refresh_user_completion(&key)])
+            self.refresh_emoji_completion(&key);
+            self.refresh_user_completion(&key)
+        }
     }
 
     pub(super) fn page_conversation(
@@ -174,28 +190,27 @@ impl App {
     ) -> iced::Task<Message> {
         use text_editor::{Action, Edit};
 
-        if self.composing
-            || self.closing
-            || self.stopped
-            || (self.draft_key(false).as_ref() != Some(&key)
-                && self.draft_key(true).as_ref() != Some(&key))
-            || self.drafts.get(&key).is_none_or(|draft| draft.pending)
-        {
+        if self.composing || self.closing || self.stopped || !self.composer_edit_allowed(&key) {
             return iced::Task::none();
         }
-        let selection = if self.drafts[&key].content.cursor().selection.is_none() {
-            self.update(Message::Edit(key.clone(), Action::Select(motion)))
+        let changed = self
+            .drafts
+            .get_mut(&key)
+            .unwrap()
+            .edit_with_history(None, |draft| {
+                if draft.content.cursor().selection.is_none() {
+                    draft.content.perform(Action::Select(motion));
+                }
+                // Only delete a real range, including at the boundary of RTL text.
+                if draft.content.cursor().selection.is_some() {
+                    draft.apply_text_edit(Action::Edit(Edit::Delete));
+                }
+            });
+        if changed {
+            self.composer_text_edited(&key)
         } else {
             iced::Task::none()
-        };
-        // At a document boundary the motion can leave no selection. Deleting
-        // only a real range also keeps word deletion safe in RTL paragraphs.
-        let deletion = if self.drafts[&key].content.cursor().selection.is_some() {
-            self.update(Message::Edit(key, Action::Edit(Edit::Delete)))
-        } else {
-            iced::Task::none()
-        };
-        iced::Task::batch([selection, deletion])
+        }
     }
 }
 

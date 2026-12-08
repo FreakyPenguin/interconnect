@@ -2,7 +2,7 @@
 use super::{App, DraftKey, Message, emoji_picker, popover, shell};
 use iced::{
     Element, Task,
-    widget::{button, container, text_editor, tooltip},
+    widget::{button, container, tooltip},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,21 +144,10 @@ impl App {
                     && let Some(entry) = state.catalog.get(&key)
                 {
                     let draft = self.drafts.get_mut(&target.key).unwrap();
-                    let glyph = if let Some(custom) = &entry.custom {
-                        let Some(token) =
-                            draft.markdown.insert_emoji(custom, &draft.content.text())
-                        else {
-                            return Task::none();
-                        };
-                        token
-                    } else {
-                        entry.glyph.clone()
-                    };
-                    draft.markdown.clear_preview();
-                    draft.content.move_to(state.cursor);
-                    draft.perform(text_editor::Action::Edit(text_editor::Edit::Paste(
-                        std::sync::Arc::new(glyph),
-                    )));
+                    if !draft.replace_with_emoji(state.cursor, entry.custom.as_ref(), &entry.glyph)
+                    {
+                        return Task::none();
+                    }
                     self.composer_picker = None;
                     return focus(&target);
                 }
@@ -238,6 +227,7 @@ impl App {
 mod tests {
     use super::*;
     use iced::advanced::text::editor::{Cursor, Position};
+    use iced::widget::text_editor;
     fn target(app: &App, thread: bool) -> Target {
         Target {
             key: app.draft_key(thread).unwrap(),

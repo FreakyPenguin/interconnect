@@ -494,6 +494,8 @@ impl Buffer {
         cursor: Cursor,
     ) -> Option<LayoutCursor> {
         let layout = self.line_layout(font_system, cursor.line)?;
+        let mut fallback = LayoutCursor::new(cursor.line, 0, 0);
+        let mut fallback_index = 0;
         for (layout_i, layout_line) in layout.iter().enumerate() {
             for (glyph_i, glyph) in layout_line.glyphs.iter().enumerate() {
                 let cursor_end =
@@ -511,12 +513,24 @@ impl Buffer {
                 if cursor == cursor_right {
                     return Some(LayoutCursor::new(cursor.line, layout_i, glyph_i + 1));
                 }
+                if glyph.start < cursor.index && cursor.index < glyph.end {
+                    return Some(LayoutCursor::new(cursor.line, layout_i, glyph_i));
+                }
+                // A wrap can omit spaces, and the final cluster has no next
+                // glyph even when the cursor has After affinity. Use the
+                // preceding cluster in logical order if the exact edge is absent.
+                if glyph.end <= cursor.index && glyph.end > fallback_index {
+                    fallback_index = glyph.end;
+                    fallback = LayoutCursor::new(
+                        cursor.line,
+                        layout_i,
+                        if glyph.level.is_ltr() { glyph_i + 1 } else { glyph_i },
+                    );
+                }
             }
         }
 
-        // Fall back to start of line
-        //TODO: should this be the end of the line?
-        Some(LayoutCursor::new(cursor.line, 0, 0))
+        Some(fallback)
     }
 
     /// Shape the provided line index and return the result

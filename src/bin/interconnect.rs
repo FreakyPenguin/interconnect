@@ -19,6 +19,8 @@ mod cli;
 mod composer;
 #[path = "interconnect/composer_editor.rs"]
 mod composer_editor;
+#[path = "interconnect/composer_history.rs"]
+mod composer_history;
 #[path = "interconnect/composer_mentions.rs"]
 mod composer_mentions;
 #[path = "interconnect/composer_picker.rs"]
@@ -220,6 +222,7 @@ struct Draft {
     composer_height: Option<f32>,
     markdown: markdown_composer::State,
     content: text_editor::Content,
+    history: composer_history::History,
     attachments: Vec<interconnect::attachment::Attachment>,
     pending: bool,
     error: Option<String>,
@@ -463,6 +466,7 @@ enum Message {
     Reporting(message_report::Event),
     SenderModeration(sender_moderation::Event),
     Edit(DraftKey, text_editor::Action),
+    ComposerHistory(DraftKey, composer_history::Direction),
     DeleteWord(DraftKey, text_editor::Motion),
     NativeEdit(DraftKey, native_editing::Command),
     PageConversation {
@@ -800,6 +804,7 @@ impl App {
                     message,
                     Message::Send(_)
                         | Message::Edit(..)
+                        | Message::ComposerHistory(..)
                         | Message::NativeEdit(..)
                         | Message::DeleteWord(..)
                         | Message::Room(_)
@@ -891,6 +896,7 @@ impl App {
                     | Message::ContextMenu(_)
                     | Message::Send(_)
                     | Message::Edit(..)
+                    | Message::ComposerHistory(..)
                     | Message::NativeEdit(..)
                     | Message::DeleteWord(..)
                     | Message::QuickRoom(room_picker::Event::Open | room_picker::Event::OpenSpaces)
@@ -962,6 +968,7 @@ impl App {
                             | create_room::Event::Submit
                     )
                     | Message::Edit(..)
+                    | Message::ComposerHistory(..)
                     | Message::NativeEdit(..)
                     | Message::Send(_)
                     | Message::DeleteWord(..)
@@ -1067,6 +1074,7 @@ impl App {
                     )
                     | Message::Send(_)
                     | Message::Edit(..)
+                    | Message::ComposerHistory(..)
                     | Message::NativeEdit(..)
             ) {
                 return Task::none();
@@ -1123,6 +1131,7 @@ impl App {
                     | Message::Pin(pin_action::Event::Set(..))
                     | Message::Bookmark(bookmarks::Event::Set(..))
                     | Message::Edit(..)
+                    | Message::ComposerHistory(..)
                     | Message::NativeEdit(..)
                     | Message::Send(_)
                     | Message::Markdown(
@@ -1483,6 +1492,7 @@ impl App {
                             | invite::Event::Cancel
                     )
                     | Message::Edit(..)
+                    | Message::ComposerHistory(..)
                     | Message::NativeEdit(..)
                     | Message::Replying(_)
                     | Message::Editing(
@@ -1546,6 +1556,7 @@ impl App {
             && matches!(
                 message,
                 Message::Edit(..)
+                    | Message::ComposerHistory(..)
                     | Message::NativeEdit(..)
                     | Message::Replying(_)
                     | Message::Editing(
@@ -1609,6 +1620,7 @@ impl App {
                 | Message::Reporting(_)
                 | Message::SenderModeration(_)
                 | Message::Edit(..)
+                | Message::ComposerHistory(..)
                 | Message::NativeEdit(..)
                 | Message::DeleteWord(..)
                 | Message::Composing(_)
@@ -1719,8 +1731,11 @@ impl App {
                     && draft.attachments.is_empty()
                     && draft.content.text().is_empty()
                 {
-                    draft.content =
-                        text_editor::Content::with_text("/poll Question?\nOption one\nOption two");
+                    draft.edit_with_history(None, |draft| {
+                        draft.content = text_editor::Content::with_text(
+                            "/poll Question?\nOption one\nOption two",
+                        );
+                    });
                     draft.markdown.clear_preview();
                     action_task = iced::widget::operation::focus(if key.root.is_some() {
                         "thread-composer"
@@ -2170,23 +2185,26 @@ impl App {
                     );
                 }
             }
-            Message::DeleteWord(key, motion) => return self.delete_word(key, motion),
-            Message::NativeEdit(key, command) => return self.native_edit(key, command),
-            Message::Edit(key, action) if !self.closing && !self.stopped => {
-                if self.room_can_compose(&key.room)
-                    && (self.draft_key(false).as_ref() == Some(&key)
-                        || self.draft_key(true).as_ref() == Some(&key))
-                    && let Some(draft) = self.drafts.get_mut(&key)
-                    && !draft.pending
+            Message::DeleteWord(key, motion) => action_task = self.delete_word(key, motion),
+            Message::NativeEdit(key, command) => action_task = self.native_edit(key, command),
+            Message::ComposerHistory(key, direction)
+                if !self.closing && !self.stopped && !self.composing =>
+            {
+                if self.composer_edit_allowed(&key)
+                    && self.drafts.get_mut(&key).unwrap().recall_edit(direction)
                 {
-                    let edit = matches!(action, text_editor::Action::Edit(_));
+                    action_task = self.composer_text_edited(&key);
+                }
+            }
+            Message::Edit(key, action) if !self.closing && !self.stopped => {
+                if self.composer_edit_allowed(&key) {
+                    let draft = self.drafts.get_mut(&key).unwrap();
+                    let edit = action.is_edit();
                     let refresh_completion = !matches!(action, text_editor::Action::Scroll { .. });
                     draft.perform(action);
                     if edit {
-                        draft.markdown.clear_preview();
-                        self.typing_edited(&key);
-                    }
-                    if refresh_completion {
+                        action_task = self.composer_text_edited(&key);
+                    } else if refresh_completion {
                         self.refresh_emoji_completion(&key);
                         action_task = self.refresh_user_completion(&key);
                     }
@@ -2229,7 +2247,7 @@ impl App {
                             if let Some(demo) = &mut self.demo {
                                 let body = draft.content.text();
                                 demo.send_poll(&key, body, poll);
-                                draft.content = text_editor::Content::new();
+                                draft.clear_composer_text();
                                 draft.error = None;
                                 self.refresh_demo();
                                 return jump_to_newest(key.root.is_some());
@@ -2287,7 +2305,7 @@ impl App {
                             draft.markdown.mentions.clear();
                             draft.markdown.mention_links.clear();
                             draft.markdown.named_mentions.clear();
-                            draft.content = text_editor::Content::new();
+                            draft.clear_composer_text();
                             draft.markdown.clear_preview();
                             draft.error = None;
                             self.refresh_demo();
@@ -2368,7 +2386,7 @@ impl App {
                     draft
                         .attachments
                         .drain(..queued.min(draft.attachments.len()));
-                    draft.content = text_editor::Content::new();
+                    draft.clear_composer_text();
                     draft.markdown.clear_preview();
                     draft.markdown.emoji.clear();
                     draft.markdown.mentions.clear();
@@ -2391,7 +2409,7 @@ impl App {
                             draft.markdown.mentions.clear();
                             draft.markdown.mention_links.clear();
                             draft.markdown.named_mentions.clear();
-                            draft.content = text_editor::Content::new();
+                            draft.clear_composer_text();
                             draft.markdown.clear_preview();
                             draft.error = None;
                         }
@@ -4917,7 +4935,8 @@ fn composer_binding(
     {
         return (!composing).then(|| text_editor::Binding::Custom(Message::Send(key.clone())));
     }
-    composer::editing_binding(press, composing, key)
+    composer_history::binding(&press, composing, key)
+        .or_else(|| composer::editing_binding(press, composing, key))
 }
 
 fn current_pane(snapshot: &Option<Pane>, generation: u64) -> Option<&Pane> {

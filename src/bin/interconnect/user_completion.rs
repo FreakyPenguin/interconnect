@@ -541,43 +541,46 @@ impl App {
             .map(str::len)
             .sum::<usize>()
             + trigger.start;
-        draft.markdown.named_mentions.retain(|mention| {
-            mention.range.end <= start || mention.range.start >= start + trigger.end - trigger.start
-        });
-        draft.markdown.clear_preview();
-        let spacing = if draft
-            .content
-            .line(trigger.line)
-            .is_some_and(|line| trigger.end < line.text.len())
-        {
-            ""
-        } else {
-            " "
-        };
-        draft.content.move_to(Cursor {
-            position: Position {
-                line: trigger.line,
-                column: trigger.end,
-            },
-            selection: Some(Position {
-                line: trigger.line,
-                column: trigger.start,
-            }),
-        });
-        draft.perform(text_editor::Action::Edit(text_editor::Edit::Paste(
-            std::sync::Arc::new(format!("{label}{spacing}")),
-        )));
-        draft
-            .markdown
-            .named_mentions
-            .push(interconnect::composition::NamedMention {
-                range: start..start + label.len(),
-                target,
+        draft.edit_with_history(None, |draft| {
+            draft.markdown.named_mentions.retain(|mention| {
+                mention.range.end <= start
+                    || mention.range.start >= start + trigger.end - trigger.start
             });
-        draft
-            .markdown
-            .named_mentions
-            .sort_by_key(|mention| mention.range.start);
+            draft.markdown.clear_preview();
+            let spacing = if draft
+                .content
+                .line(trigger.line)
+                .is_some_and(|line| trigger.end < line.text.len())
+            {
+                ""
+            } else {
+                " "
+            };
+            draft.content.move_to(Cursor {
+                position: Position {
+                    line: trigger.line,
+                    column: trigger.end,
+                },
+                selection: Some(Position {
+                    line: trigger.line,
+                    column: trigger.start,
+                }),
+            });
+            draft.apply_text_edit(text_editor::Action::Edit(text_editor::Edit::Paste(
+                std::sync::Arc::new(format!("{label}{spacing}")),
+            )));
+            draft
+                .markdown
+                .named_mentions
+                .push(interconnect::composition::NamedMention {
+                    range: start..start + label.len(),
+                    target,
+                });
+            draft
+                .markdown
+                .named_mentions
+                .sort_by_key(|mention| mention.range.start);
+        });
         self.typing_edited(&trigger.key);
         self.user_completion.clear();
         self.user_completion.dismissed = None;
@@ -882,6 +885,18 @@ mod tests {
             assert!(!app.drafts[&key].pending);
             assert!(!app.user_completion.is_active());
             let _ = app.update(Message::UserCompletion(Event::Accept(trigger)));
+            assert_eq!(app.drafts[&key].markdown.named_mentions.len(), 1);
+            let _ = app.update(Message::ComposerHistory(
+                key.clone(),
+                crate::composer_history::Direction::Undo,
+            ));
+            assert_eq!(app.drafts[&key].content.text(), "Hi @mayalater, end");
+            assert!(app.drafts[&key].markdown.named_mentions.is_empty());
+            let _ = app.update(Message::ComposerHistory(
+                key.clone(),
+                crate::composer_history::Direction::Redo,
+            ));
+            assert_eq!(app.drafts[&key].content.text(), "Hi Maya Chen, end");
             assert_eq!(app.drafts[&key].markdown.named_mentions.len(), 1);
             assert_eq!(
                 if thread {

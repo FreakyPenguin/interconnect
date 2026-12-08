@@ -265,16 +265,7 @@ impl App {
             return Task::none();
         };
         let draft = self.drafts.get_mut(&active.trigger.key).unwrap();
-        let glyph = if let Some(custom) = &choice.custom {
-            let Some(token) = draft.markdown.insert_emoji(custom, &draft.content.text()) else {
-                return Task::none();
-            };
-            token
-        } else {
-            choice.glyph.clone()
-        };
-        draft.markdown.clear_preview();
-        draft.content.move_to(Cursor {
+        let cursor = Cursor {
             position: Position {
                 line: active.trigger.line,
                 column: active.trigger.end,
@@ -283,10 +274,10 @@ impl App {
                 line: active.trigger.line,
                 column: active.trigger.start,
             }),
-        });
-        draft.perform(text_editor::Action::Edit(text_editor::Edit::Paste(
-            std::sync::Arc::new(glyph),
-        )));
+        };
+        if !draft.replace_with_emoji(cursor, choice.custom.as_ref(), &choice.glyph) {
+            return Task::none();
+        }
         let edited_key = active.trigger.key.clone();
         let thread = edited_key.root.is_some();
         self.typing_edited(&edited_key);

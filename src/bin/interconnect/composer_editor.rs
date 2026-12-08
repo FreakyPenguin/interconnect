@@ -681,6 +681,7 @@ mod tests {
         let native = text_editor(content)
             .height(Length::Fill)
             .size(14)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
             .padding(iced::Padding {
                 top: 12.0,
                 right: 18.0,
@@ -707,6 +708,66 @@ mod tests {
                 left: 12.0,
             },
         }
+    }
+
+    #[test]
+    fn typing_follows_the_caret_across_soft_wraps_and_newlines() {
+        use iced::advanced::text::{Editor as _, editor::Selection};
+        use text_editor::{Action, Edit, Motion};
+
+        let mut content = text_editor::Content::with_text("x");
+        let renderer = crate::test_renderer(iced::Font::DEFAULT, iced::Pixels(14.0));
+        let limits = layout::Limits::new(Size::ZERO, Size::new(175.0, 100.0));
+        let mut tree = Tree::new(&editor(&content) as &dyn Widget<Message, Theme, Renderer>);
+        editor(&content).layout(&mut tree, &renderer, &limits);
+        // A click before the first glyph gives the caret After affinity.
+        content.perform(Action::Click(Point::new(1.0, 6.0)));
+        content.perform(Action::Edit(Edit::Delete));
+        assert!(content.is_empty());
+
+        let source = "soft wraps, 👋 Unicode and longunbrokenwords ".repeat(4) + "\nnext paragraph";
+        let assert_visible = |content: &text_editor::Content, tree: &mut Tree| {
+            editor(content).layout(tree, &renderer, &limits);
+            content.with_editor(|editor| {
+                let Selection::Caret(caret) = editor.selection() else {
+                    panic!("expected a caret");
+                };
+                assert!(
+                    caret.y >= -0.5
+                        && caret.y + editor.buffer().metrics().line_height
+                            <= editor.bounds().height + 0.5,
+                    "caret {caret:?} outside {:?} after {:?}",
+                    editor.bounds(),
+                    content.text()
+                );
+            });
+        };
+        for character in source.chars() {
+            content.perform(Action::Edit(if character == '\n' {
+                Edit::Enter
+            } else {
+                Edit::Insert(character)
+            }));
+            assert_visible(&content, &mut tree);
+        }
+        assert_eq!(content.text(), source);
+
+        content.perform(Action::Move(Motion::Left));
+        assert_visible(&content, &mut tree);
+        content.perform(Action::Scroll { lines: -100 });
+        editor(&content).layout(&mut tree, &renderer, &limits);
+        assert_eq!(
+            content.with_editor(|editor| editor.buffer().scroll().line),
+            0
+        );
+        assert_eq!(
+            content.with_editor(|editor| editor.buffer().scroll().vertical),
+            0.0
+        );
+        let cursor = content.cursor();
+        content.perform(Action::Edit(Edit::Delete));
+        assert_eq!(content.cursor(), cursor);
+        assert_visible(&content, &mut tree);
     }
     fn dispatch(
         editor: &mut Editor<'_>,

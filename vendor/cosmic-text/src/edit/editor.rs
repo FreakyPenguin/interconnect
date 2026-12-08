@@ -288,6 +288,8 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
     }
 
     fn delete_range(&mut self, start: Cursor, end: Cursor) {
+        // Forward deletion can reflow the text without changing the cursor.
+        self.cursor_moved = true;
         let change_item = self.with_buffer_mut(|buffer| {
             // Collect removed data for change tracking
             let mut change_lines = Vec::new();

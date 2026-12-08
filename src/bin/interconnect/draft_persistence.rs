@@ -99,6 +99,8 @@ pub fn may_change(message: &Message) -> bool {
             | Message::PollCreate(_)
             | Message::Edit(_, iced::widget::text_editor::Action::Edit(_))
             | Message::DeleteWord(..)
+            | Message::NativeEdit(..)
+            | Message::ComposerHistory(..)
             | Message::Send(_)
             | Message::Sent(..)
             | Message::AttachmentsSent(..)

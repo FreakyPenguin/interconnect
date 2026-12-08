@@ -312,6 +312,14 @@ before keys, only after remote success. See [storage boundaries](../architecture
 - Long words/combining Unicode wrap in both composer modes without added line breaks
   or lost selection. Check code, lists, tables, math, links, spoilers, and image
   alternatives in both panes/previews/themes, including bidi and cross-block copy.
+- In demo, type past the room and thread composer viewport using both soft wraps
+  and explicit newlines. Paste several paragraphs and move the caret with the
+  arrow keys. Check that the caret stays visible, manual scrolling still works,
+  and the next edit brings the caret back into view.
+- Undo and redo typing, paste, a selection replacement, and an accepted mention
+  with the [composition shortcuts](../keyboard.md#composition). Check that cursor
+  and selection return with the text, each draft has its own history, a fresh edit
+  clears redo, and a successful send clears that draft's history.
 - List markers share a line with their first paragraph; nested/loose lists retain
   boundaries. Include `* 12. April`, which contains a nested CommonMark list.
 - Highlight declared languages in both themes. Unknown languages, blocks over

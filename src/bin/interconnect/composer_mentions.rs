@@ -23,9 +23,18 @@ fn verified(
 }
 impl Draft {
     pub(super) fn perform(&mut self, action: text_editor::Action) {
-        if self.markdown.named_mentions.is_empty()
-            || !matches!(action, text_editor::Action::Edit(_))
-        {
+        if let text_editor::Action::Edit(edit) = &action {
+            self.edit_with_history(Some(edit), |draft| draft.apply_text_edit(action.clone()));
+        } else {
+            if !matches!(action, text_editor::Action::Scroll { .. }) {
+                self.history.end_group();
+            }
+            self.content.perform(action);
+        }
+    }
+
+    pub(super) fn apply_text_edit(&mut self, action: text_editor::Action) {
+        if self.markdown.named_mentions.is_empty() {
             self.content.perform(action);
             return;
         }
