@@ -3487,7 +3487,19 @@ impl App {
             || self.emoji_management.is_some()
             || self.image_view.is_some()
             || self.verification.open;
-        let mut layers = iced::widget::stack![dialog::underlay(self.shell_view(), covered)];
+        let content = focus_scope::conversation_paging(self.shell_view(), |thread, scroll| {
+            let selected = if thread {
+                &self.selection.thread
+            } else {
+                &self.selection.room
+            };
+            Some(Message::ScrollConversation {
+                key: self.draft_key(thread)?,
+                generation: selected.as_ref()?.0,
+                scroll,
+            })
+        });
+        let mut layers = iced::widget::stack![dialog::underlay(content, covered)];
         if self.draft_persistence.close_requested {
             return self
                 .context_menu_view(self.space_menu_view(layers.push(self.draft_close_view())));
@@ -3889,7 +3901,11 @@ impl App {
     }
 
     fn pane(&self, thread: bool) -> Element<'_, Message> {
-        iced::widget::responsive(move |size| self.pane_sized(thread, size)).into()
+        container(iced::widget::responsive(move |size| {
+            self.pane_sized(thread, size)
+        }))
+        .id(focus_scope::CONVERSATION_PANES[usize::from(thread)])
+        .into()
     }
     #[allow(clippy::too_many_arguments)]
     fn timeline_row<'a>(

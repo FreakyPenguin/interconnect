@@ -16,25 +16,34 @@ pub(super) enum TimelineScroll {
     Newest,
 }
 
+impl TimelineScroll {
+    pub(super) fn from_key(
+        key: &iced::keyboard::Key,
+        modifiers: iced::keyboard::Modifiers,
+    ) -> Option<Self> {
+        use iced::keyboard::{Key, key::Named};
+
+        match key {
+            Key::Named(Named::PageUp) if modifiers.is_empty() => Some(Self::PageUp),
+            Key::Named(Named::PageDown) if modifiers.is_empty() => Some(Self::PageDown),
+            Key::Named(Named::PageDown) if modifiers == super::shortcuts::primary(false) => {
+                Some(Self::Newest)
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(super) fn timeline_scroll_binding(
     press: &text_editor::KeyPress,
     composing: bool,
     key: &DraftKey,
     generation: u64,
 ) -> Option<text_editor::Binding<Message>> {
-    use iced::keyboard::{Key, key::Named};
-
     if composing || !matches!(press.status, text_editor::Status::Focused { .. }) {
         return None;
     }
-    let scroll = match press.key {
-        Key::Named(Named::PageUp) if press.modifiers.is_empty() => TimelineScroll::PageUp,
-        Key::Named(Named::PageDown) if press.modifiers.is_empty() => TimelineScroll::PageDown,
-        Key::Named(Named::PageDown) if press.modifiers == super::shortcuts::primary(false) => {
-            TimelineScroll::Newest
-        }
-        _ => return None,
-    };
+    let scroll = TimelineScroll::from_key(&press.key, press.modifiers)?;
     Some(text_editor::Binding::Custom(Message::ScrollConversation {
         key: key.clone(),
         generation,
@@ -565,6 +574,114 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn timeline_keys_use_the_pointed_pane_after_clicking_out_of_the_composer() {
+        #[derive(Default)]
+        struct Panes([Option<Rectangle>; 2]);
+
+        impl widget::Operation for Panes {
+            fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
+                visit(self);
+            }
+
+            fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
+                for (index, pane) in super::super::focus_scope::CONVERSATION_PANES
+                    .iter()
+                    .enumerate()
+                {
+                    if id == Some(&widget::Id::new(pane)) {
+                        self.0[index] = Some(bounds);
+                    }
+                }
+            }
+        }
+
+        let mut app = crate::tests::demo_app();
+        let _ = app.update(Message::WindowFocused(true));
+        let _ = app.update(Message::Thread("review".into()));
+        let size = Size::new(1280.0, 800.0);
+        let renderer = crate::test_renderer(iced::Font::DEFAULT, iced::Pixels(14.0));
+        let mut view = app.view();
+        let mut tree = Tree::new(&view);
+        let node =
+            view.as_widget_mut()
+                .layout(&mut tree, &renderer, &layout::Limits::new(size, size));
+        let layout = Layout::new(&node);
+        let mut panes = Panes::default();
+        view.as_widget_mut()
+            .operate(&mut tree, layout, &renderer, &mut panes);
+        view.as_widget_mut().operate(
+            &mut tree,
+            layout,
+            &renderer,
+            &mut widget::operation::focusable::focus("room-composer".into()),
+        );
+        let [room, thread] = panes.0.map(|bounds| {
+            let bounds = bounds.unwrap();
+            mouse::Cursor::Available(iced::Point::new(bounds.center_x(), bounds.y + 24.0))
+        });
+        let mut dispatch = |event, cursor| {
+            let mut messages = Vec::new();
+            view.as_widget_mut().update(
+                &mut tree,
+                &event,
+                layout,
+                cursor,
+                &renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut Shell::new(&mut messages),
+                &Rectangle::with_size(size),
+            );
+            messages
+                .into_iter()
+                .filter_map(|message| match message {
+                    Message::ScrollConversation { key, scroll, .. } => {
+                        Some((key.root.is_some(), scroll))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let key = |name, modifiers| {
+            Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: Key::Named(name),
+                modified_key: Key::Named(name),
+                physical_key: iced::keyboard::key::Physical::Unidentified(
+                    iced::keyboard::key::NativeCode::Unidentified,
+                ),
+                location: iced::keyboard::Location::Standard,
+                modifiers,
+                text: None,
+                repeat: false,
+            })
+        };
+        let page_up = key(Named::PageUp, Modifiers::empty());
+        let page_down = key(Named::PageDown, Modifiers::empty());
+        assert_eq!(
+            dispatch(page_up.clone(), thread),
+            [(false, TimelineScroll::PageUp)]
+        );
+        dispatch(
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            room,
+        );
+        dispatch(
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            room,
+        );
+        assert_eq!(
+            dispatch(page_up.clone(), room),
+            [(false, TimelineScroll::PageUp)]
+        );
+        assert_eq!(
+            dispatch(page_down, thread),
+            [(true, TimelineScroll::PageDown)]
+        );
+        let newest = key(Named::PageDown, super::super::shortcuts::primary(false));
+        assert_eq!(dispatch(newest, room), [(false, TimelineScroll::Newest)]);
+        assert!(dispatch(page_up, mouse::Cursor::Unavailable).is_empty());
     }
 
     #[test]

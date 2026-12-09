@@ -1,5 +1,5 @@
-//! Event-driven keyboard focus confined to an active dialog or page.
-//! Traversal never reaches covered conversation controls and schedules no timers.
+//! Event-driven focus traversal and unhandled paging.
+use super::composer::TimelineScroll;
 use iced::advanced::widget::operation::{Focusable, Scrollable};
 use iced::keyboard::{Key, key::Named};
 use iced::{
@@ -20,9 +20,10 @@ pub(super) fn view<'a, Message: 'a>(
 ) -> Element<'a, Message> {
     Element::new(Scope {
         content: content.into(),
-        id,
+        id: Some(id),
         on_escape: None,
         page_scroll: None,
+        conversation_scroll: None,
     })
 }
 
@@ -35,9 +36,10 @@ pub(super) fn dismissible<'a, Message: Clone + 'a>(
 ) -> Element<'a, Message> {
     Element::new(Scope {
         content: content.into(),
-        id,
+        id: Some(id),
         on_escape: Some(Box::new(move || dismiss.clone())),
         page_scroll: None,
+        conversation_scroll: None,
     })
 }
 
@@ -51,9 +53,26 @@ pub(super) fn dismissible_paged<'a, Message: Clone + 'a>(
 ) -> Element<'a, Message> {
     Element::new(Scope {
         content: content.into(),
-        id,
+        id: Some(id),
         on_escape: Some(Box::new(move || dismiss.clone())),
         page_scroll: Some(scroll_id),
+        conversation_scroll: None,
+    })
+}
+
+pub(super) const CONVERSATION_PANES: [&str; 2] = ["room-pane", "thread-pane"];
+
+/// Let focused controls handle keys first, then page the pane under the pointer.
+pub(super) fn conversation_paging<'a, Message: 'a>(
+    content: Element<'a, Message>,
+    dispatch: impl Fn(bool, TimelineScroll) -> Option<Message> + 'a,
+) -> Element<'a, Message> {
+    Element::new(Scope {
+        content,
+        id: None,
+        on_escape: None,
+        page_scroll: None,
+        conversation_scroll: Some(Box::new(dispatch)),
     })
 }
 
@@ -81,11 +100,14 @@ pub(super) fn cycle<T: Send + 'static>(
     };
     operation::scope(id.into(), operation::then(focusable::count(), next))
 }
+type ConversationScroll<'a, Message> = dyn Fn(bool, TimelineScroll) -> Option<Message> + 'a;
+
 struct Scope<'a, Message> {
     content: Element<'a, Message>,
-    id: &'static str,
+    id: Option<&'static str>,
     on_escape: Option<Box<dyn Fn() -> Message + 'a>>,
     page_scroll: Option<&'static str>,
+    conversation_scroll: Option<Box<ConversationScroll<'a, Message>>>,
 }
 #[derive(Default)]
 struct State {
@@ -105,8 +127,8 @@ impl<Message> Widget<Message, Theme, Renderer> for Scope<'_, Message> {
     }
     fn diff(&self, tree: &mut Tree) {
         let state = tree.state.downcast_mut::<State>();
-        if state.id != Some(self.id) {
-            state.id = Some(self.id);
+        if state.id != self.id {
+            state.id = self.id;
             state.initialized = false;
             state.composing = false;
         }
@@ -125,7 +147,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Scope<'_, Message> {
             .content
             .as_widget_mut()
             .layout(&mut tree.children[0], renderer, limits);
-        if !tree.state.downcast_ref::<State>().initialized {
+        if self.id.is_some() && !tree.state.downcast_ref::<State>().initialized {
             let mut count = Count::default();
             self.content.as_widget_mut().operate(
                 &mut tree.children[0],
@@ -157,7 +179,9 @@ impl<Message> Widget<Message, Theme, Renderer> for Scope<'_, Message> {
         renderer: &Renderer,
         operation: &mut dyn widget::Operation,
     ) {
-        operation.container(Some(&widget::Id::new(self.id)), layout.bounds());
+        if let Some(id) = self.id {
+            operation.container(Some(&widget::Id::new(id)), layout.bounds());
+        }
         operation.traverse(&mut |operation| {
             self.content.as_widget_mut().operate(
                 &mut tree.children[0],
@@ -189,7 +213,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Scope<'_, Message> {
             _ => {}
         }
         let tab = matches!(event, Event::Keyboard(iced::keyboard::Event::KeyPressed { key: Key::Named(Named::Tab), modifiers, .. }) if super::shortcuts::traversal(*modifiers));
-        if tab && !tree.state.downcast_ref::<State>().composing {
+        if self.id.is_some() && tab && !tree.state.downcast_ref::<State>().composing {
             let backwards = matches!(event, Event::Keyboard(iced::keyboard::Event::KeyPressed { modifiers, .. }) if modifiers.shift());
             let mut count = Count::default();
             self.content.as_widget_mut().operate(
@@ -242,22 +266,33 @@ impl<Message> Widget<Message, Theme, Renderer> for Scope<'_, Message> {
                     ..
                 }) if modifiers.is_empty()
             );
-        let page = match event {
-            Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                key: Key::Named(key @ (Named::PageUp | Named::PageDown)),
-                modifiers,
-                ..
-            }) if modifiers.is_empty() && !tree.state.downcast_ref::<State>().composing => {
-                self.page_scroll.map(|id| Page {
-                    id: id.into(),
-                    down: *key == Named::PageDown,
-                    moved: false,
-                })
+        let scroll = match event {
+            Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. })
+                if !tree.state.downcast_ref::<State>().composing =>
+            {
+                TimelineScroll::from_key(key, *modifiers)
             }
             _ => None,
         };
+        let page = self.page_scroll.zip(scroll).and_then(|(id, scroll)| {
+            let down = match scroll {
+                TimelineScroll::PageUp => false,
+                TimelineScroll::PageDown => true,
+                TimelineScroll::Newest => return None,
+            };
+            Some(Page {
+                id: id.into(),
+                down,
+                moved: false,
+            })
+        });
+        let conversation_scroll = self
+            .conversation_scroll
+            .as_ref()
+            .zip(scroll)
+            .zip(cursor.position_over(*viewport));
         let mut dropdown = OpenDropdown::default();
-        if escape || page.is_some() {
+        if escape || page.is_some() || conversation_scroll.is_some() {
             self.content.as_widget_mut().operate(
                 &mut tree.children[0],
                 layout,
@@ -293,6 +328,26 @@ impl<Message> Widget<Message, Theme, Renderer> for Scope<'_, Message> {
                 shell.request_redraw();
             }
             shell.capture_event();
+        }
+        if let Some(((dispatch, scroll), pointer)) = conversation_scroll
+            && !dropdown.0
+            && !shell.is_event_captured()
+        {
+            let mut pane = PaneAt {
+                pointer,
+                ids: CONVERSATION_PANES.map(widget::Id::new),
+                thread: None,
+            };
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                &mut pane,
+            );
+            if let Some(message) = pane.thread.and_then(|thread| dispatch(thread, scroll)) {
+                shell.publish(message);
+                shell.capture_event();
+            }
         }
     }
 
@@ -411,6 +466,28 @@ impl widget::Operation for OpenDropdown {
 }
 struct Reveal {
     focused: Rectangle,
+}
+
+struct PaneAt {
+    pointer: iced::Point,
+    ids: [widget::Id; 2],
+    thread: Option<bool>,
+}
+
+impl widget::Operation for PaneAt {
+    fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
+        if self.thread.is_none() {
+            visit(self);
+        }
+    }
+
+    fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
+        if bounds.contains(self.pointer)
+            && let Some(index) = self.ids.iter().position(|pane| Some(pane) == id)
+        {
+            self.thread = Some(index == 1);
+        }
+    }
 }
 
 struct Page {
