@@ -55,6 +55,12 @@ impl Directory {
     pub fn refresh_navigation(&self) {
         let _ = self.1.send(());
     }
+    pub async fn request_integration_token(
+        self,
+        auth: crate::integration_token::Auth,
+    ) -> Result<crate::integration_token::Token, String> {
+        crate::integration_token::request(&self.0, auth).await
+    }
     pub async fn devices(self) -> Result<Vec<crate::device_management::Device>, String> {
         crate::device_management::load(&self.0).await
     }

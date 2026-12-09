@@ -511,6 +511,15 @@ UIAA and errors, and confirm only that session ends. Unsupported flows must not
 bypass authentication. Close/cover/switch during prompts: clear secrets, reject stale
 results, and Refresh after uncertain writes. Check compact layout/keyboard controls.
 
+On an isolated account, use **Request access token…** with each sign-in method
+the homeserver offers. Check that the generated device ID differs from the
+desktop's and matches the new integration device after Refresh. Use the copied
+token with the displayed homeserver's read-only `/_matrix/client/v3/account/whoami`
+endpoint, then revoke the integration device and confirm that only its token
+stops working. Check failed credentials, cancel during browser sign-in, and
+switch away while the request is in progress. Returning to Devices should clear
+the form and reject late results. In demo, verify the form with its local sample.
+
 ## External Matrix activation and profile selection
 
 Do not change the user's default handler or open real profiles for fixture checks.

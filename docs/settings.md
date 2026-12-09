@@ -54,6 +54,19 @@ credentials; encrypted SDK stores remain. Local cleanup can retry. Account menu 
 **Key backup & recovery…** manages recovery keys; save them privately before
 acknowledging. See [recovery](validation/recovery.md).
 
+## Matrix API access tokens
+
+In **Settings → Devices → Request access token…**, sign in as your current
+Matrix account with your password or browser, depending on your homeserver.
+Copy the token before closing the form and use the displayed homeserver URL
+for your integration. The token grants access as your account. Interconnect
+keeps it in memory while the form is open.
+
+Each successful request creates a separate device named **Interconnect API integration**.
+To revoke its token, refresh Devices and revoke the device with the matching
+ID. If the request was interrupted after submission, refresh Devices to check
+whether the homeserver created a device.
+
 ## External Matrix links
 
 Packages advertise `matrix:`. **General → Matrix links → Check again** checks the

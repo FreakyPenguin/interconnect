@@ -8,6 +8,9 @@ use interconnect::device_management::{Challenge, Device, Reply, Revocation, Step
 use std::collections::HashMap;
 use zeroize::Zeroizing;
 
+#[path = "devices/integration_token.rs"]
+mod integration_token;
+
 #[derive(Default)]
 pub(super) struct State {
     account: Option<String>,
@@ -18,6 +21,7 @@ pub(super) struct State {
     form: Option<Form>,
     error: Option<String>,
     reload_required: bool,
+    integration_token: Option<integration_token::Form>,
 }
 
 #[cfg(test)]
@@ -317,6 +321,7 @@ impl State {
         self.load = None;
         self.request = 0;
         self.form = None;
+        self.integration_token = None;
     }
 }
 #[derive(Clone)]
@@ -332,6 +337,7 @@ pub enum Event {
     Saved(u64, Result<Revocation, String>),
     OpenBrowser(u64),
     BrowserOpened(u64, bool),
+    IntegrationToken(integration_token::Event),
 }
 impl std::fmt::Debug for Event {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -347,6 +353,7 @@ impl std::fmt::Debug for Event {
             Self::Saved(..) => "DeviceSaved(<redacted>)",
             Self::OpenBrowser(..) => "DeviceOpenBrowser",
             Self::BrowserOpened(..) => "DeviceBrowserOpened",
+            Self::IntegrationToken(..) => "IntegrationToken(<redacted>)",
         })
     }
 }
@@ -444,6 +451,15 @@ impl App {
             _ => {}
         }
         if !self.devices_available() {
+            return Task::none();
+        }
+        if let Event::IntegrationToken(event) = event {
+            if self.devices.account == self.account_id {
+                return self.integration_token_event(event);
+            }
+            return Task::none();
+        }
+        if self.devices.integration_token.is_some() {
             return Task::none();
         }
         if matches!(event, Event::Open) && self.devices.writes.is_empty() {
@@ -699,6 +715,9 @@ impl App {
     }
     pub(super) fn devices_view(&self, enabled: bool) -> Element<'_, Message> {
         let state = &self.devices;
+        if state.integration_token.is_some() {
+            return self.integration_token_view(enabled);
+        }
         let ready = enabled && state.load.is_none() && state.writes.is_empty();
         let mut content = column![shell::title("Devices & sessions", 14), text("Changes apply immediately. Revoking signs out another device; it does not erase data stored on it. Use Sign out for this device.").size(12).style(shell::muted_text), button(text(if state.load.is_some() { "Loading…" } else { "Refresh devices" }).size(12)).keyboard_navigation(true).style(shell::quiet_button).on_press_maybe(ready.then_some(message(Event::Open)))].spacing(12);
         if let Some(error) = &state.error {
@@ -713,6 +732,9 @@ impl App {
         }
         if state.account != self.account_id {
             return content.into();
+        }
+        if state.form.is_none() {
+            content = content.push(self.integration_token_view(ready));
         }
         if let Some(form) = &state.form {
             let serial = form.serial;

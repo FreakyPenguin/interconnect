@@ -17,6 +17,7 @@ mod event_text;
 pub mod formula;
 pub mod ignored_users;
 pub mod image_media;
+pub mod integration_token;
 pub mod live;
 pub mod media;
 pub mod message_document;
