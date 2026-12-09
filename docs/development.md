@@ -161,7 +161,7 @@ every branch/tag push after installation checks; PRs, schedules, and manual buil
 only produce artifacts. Push builds do not cancel one another.
 
 Release versions match the manifest; branch builds use `VERSION+dev.RUN.ATTEMPT.gSHA`.
-For example, `0.5.1 < 0.5.1+dev.123.1.gabcdef123456 < 0.5.2`.
+For example, `0.5.2 < 0.5.2+dev.123.1.gabcdef123456 < 0.5.3`.
 Prerelease hyphens become `~`. Duplicate uploads fail with HTTP 409.
 
 Validate packaging changes with `actionlint`, `bash -n`, `dpkg --compare-versions`,
@@ -180,7 +180,7 @@ publish snapshots to the Forgejo `dev` suite without creating GitHub Releases.
 The release must not already exist when the release creation job runs.
 The release description comes from `docs/releases/vVERSION.md`, where `VERSION`
 matches `Cargo.toml`, including any prerelease suffix; see the
-[v0.5.1 notes](releases/v0.5.1.md).
+[v0.5.2 notes](releases/v0.5.2.md).
 All three formats use the [shared notice inventory](../scripts/release-notices.sh);
 CI extracts the packages and checks every listed notice against the source file.
 
@@ -191,7 +191,7 @@ To package an existing local release build:
 
 ```sh
 cargo build --locked --release --bin interconnect
-bash scripts/package-linux-release.sh v0.5.1 target/release/interconnect
+bash scripts/package-linux-release.sh v0.5.2 target/release/interconnect
 ```
 
 Use the version matching the manifest. Outputs go to `target/linux-release/`
