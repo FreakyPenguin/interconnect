@@ -76,6 +76,10 @@ pub(super) fn tracks(message: &Message) -> bool {
             | Message::ContextMenu(_)
             | Message::Escape
             | Message::JumpToNewest { .. }
+            | Message::ScrollConversation {
+                scroll: super::composer::TimelineScroll::Newest,
+                ..
+            }
             | Message::SpaceSettings(_)
             | Message::Members(_)
     )

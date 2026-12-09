@@ -469,10 +469,10 @@ enum Message {
     ComposerHistory(DraftKey, composer_history::Direction),
     DeleteWord(DraftKey, text_editor::Motion),
     NativeEdit(DraftKey, native_editing::Command),
-    PageConversation {
+    ScrollConversation {
         key: DraftKey,
         generation: u64,
-        up: bool,
+        scroll: composer::TimelineScroll,
     },
     ResizeComposer {
         key: DraftKey,
@@ -2009,11 +2009,11 @@ impl App {
                     }
                 }
             }
-            Message::PageConversation {
+            Message::ScrollConversation {
                 key,
                 generation,
-                up,
-            } => return self.page_conversation(key, generation, up),
+                scroll,
+            } => return self.scroll_conversation(key, generation, scroll),
             Message::Space(space) if !self.closing && !self.stopped => {
                 if let Scope::Space(id) = &space
                     && let Some(parent) = self.shell.spaces.path.last()
@@ -4594,7 +4594,12 @@ impl App {
                             .or_else(|| self.message_edit_binding(&send_key, &press))
                             .or_else(|| self.reply_binding(&send_key, &press))
                             .or_else(|| {
-                                composer::page_binding(&press, composing, &send_key, *generation)
+                                composer::timeline_scroll_binding(
+                                    &press,
+                                    composing,
+                                    &send_key,
+                                    *generation,
+                                )
                             })
                             .or_else(|| composer_binding(press, composing, &send_key, shortcut))
                     });

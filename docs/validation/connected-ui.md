@@ -220,6 +220,11 @@ cargo test --locked --lib session::credentials::macos::tests::native_keychain_ro
   The reaction should appear without a new message or another navigation action.
 - Load a long history and check wheel/trackpad, scrollbar, paging, newest, and
   distant reply/search/saved/notification targets. See [performance fixtures](long-history.md).
+- From an older position, focus the room composer and press Ctrl+Page Down
+  (macOS: Cmd+Page Down, or Cmd+Fn+Down on compact keyboards). Repeat in a
+  thread. The focused composer's timeline should jump to the newest message and
+  follow arrivals. Check that the draft, caret, selection, and other pane stay
+  in place and that conversation Back restores the earlier reading position.
 - After reaching the start of room history, reconnect across a gap in sync.
   Verify that the open room can load older messages again.
 - Retain the visible event and pixel offset through arrivals, prepends, resize,

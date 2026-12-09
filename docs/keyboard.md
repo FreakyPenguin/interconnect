@@ -115,6 +115,7 @@ See [notification behavior](settings.md#notifications-and-recent-history).
 | Up in empty composer | Up in empty composer | Edit latest editable message. |
 | Escape while editing | Escape while editing | Cancel and restore unsent draft. |
 | Page Up / Page Down | Page Up / Page Down (Fn+Up / Fn+Down) | Scroll associated timeline. |
+| Ctrl+Page Down | Cmd+Page Down (Cmd+Fn+Down) | Jump to the newest message in the focused composer's room or thread. |
 | Ctrl+C/X/V/A | Cmd+C/X/V/A | Copy/cut/paste/select all. |
 | Ctrl+Z | Cmd+Z | Undo a local composer edit. |
 | Ctrl+Shift+Z or Ctrl+Y | Cmd+Shift+Z | Redo a local composer edit. |

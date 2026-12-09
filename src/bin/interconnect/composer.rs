@@ -9,7 +9,14 @@ use iced::{
     widget::text_editor,
 };
 
-pub(super) fn page_binding(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TimelineScroll {
+    PageUp,
+    PageDown,
+    Newest,
+}
+
+pub(super) fn timeline_scroll_binding(
     press: &text_editor::KeyPress,
     composing: bool,
     key: &DraftKey,
@@ -17,21 +24,21 @@ pub(super) fn page_binding(
 ) -> Option<text_editor::Binding<Message>> {
     use iced::keyboard::{Key, key::Named};
 
-    if composing
-        || !matches!(press.status, text_editor::Status::Focused { .. })
-        || !press.modifiers.is_empty()
-    {
+    if composing || !matches!(press.status, text_editor::Status::Focused { .. }) {
         return None;
     }
-    let up = match press.key {
-        Key::Named(Named::PageUp) => true,
-        Key::Named(Named::PageDown) => false,
+    let scroll = match press.key {
+        Key::Named(Named::PageUp) if press.modifiers.is_empty() => TimelineScroll::PageUp,
+        Key::Named(Named::PageDown) if press.modifiers.is_empty() => TimelineScroll::PageDown,
+        Key::Named(Named::PageDown) if press.modifiers == super::shortcuts::primary(false) => {
+            TimelineScroll::Newest
+        }
         _ => return None,
     };
-    Some(text_editor::Binding::Custom(Message::PageConversation {
+    Some(text_editor::Binding::Custom(Message::ScrollConversation {
         key: key.clone(),
         generation,
-        up,
+        scroll,
     }))
 }
 
@@ -123,11 +130,11 @@ impl App {
         }
     }
 
-    pub(super) fn page_conversation(
+    pub(super) fn scroll_conversation(
         &mut self,
         key: DraftKey,
         generation: u64,
-        up: bool,
+        scroll: TimelineScroll,
     ) -> iced::Task<Message> {
         let thread = key.root.is_some();
         let index = usize::from(thread);
@@ -158,6 +165,9 @@ impl App {
         {
             return iced::Task::none();
         }
+        if scroll == TimelineScroll::Newest {
+            return self.update(Message::JumpToNewest { thread, generation });
+        }
         let Some((view, _, metrics)) = self.timeline_metrics[index] else {
             return iced::Task::none();
         };
@@ -167,8 +177,12 @@ impl App {
         // Leave a little overlap so the reader can keep their place. Timelines
         // are bottom-anchored, so paging up increases the saved offset.
         let page = metrics.height * 0.9;
-        let offset = (self.saved_scroll(thread) + if up { page } else { -page })
-            .clamp(0.0, metrics.maximum());
+        let delta = if scroll == TimelineScroll::PageUp {
+            page
+        } else {
+            -page
+        };
+        let offset = (self.saved_scroll(thread) + delta).clamp(0.0, metrics.maximum());
         self.scroll_positions.insert(key, offset);
         if thread {
             self.thread_scroll_target = Some((generation, offset));
@@ -418,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn page_keys_scroll_the_focused_composers_conversation_and_preserve_drafts() {
+    fn timeline_keys_scroll_the_focused_composers_conversation_and_preserve_drafts() {
         for thread in [false, true] {
             let mut app = crate::tests::demo_app();
             let _ = app.update(Message::WindowFocused(true));
@@ -470,6 +484,18 @@ mod tests {
             press(&mut app, thread, Named::PageDown, Modifiers::empty());
             assert!(app.saved_scroll(thread) < 0.1);
 
+            press(&mut app, thread, Named::PageUp, Modifiers::empty());
+            press(&mut app, thread, Named::PageUp, Modifiers::empty());
+            let earlier = app.saved_scroll(thread);
+            assert!(earlier > metrics.height);
+            press(
+                &mut app,
+                thread,
+                Named::PageDown,
+                super::super::shortcuts::primary(false),
+            );
+            assert_eq!(app.saved_scroll(thread), 0.0);
+
             let draft = &app.drafts[&key].content;
             assert_eq!((draft.text(), draft.cursor(), draft.selection()), before);
             assert_eq!(app.drafts[&other].content.text(), "other draft");
@@ -478,11 +504,14 @@ mod tests {
             assert_eq!(app.selection.thread, selection.thread);
             assert_eq!(app.selection.event_focus, selection.event_focus);
             assert_eq!(app.pending_ops, 0);
+
+            let _ = app.update(Message::ConversationHistory(true));
+            assert_eq!(app.saved_scroll(thread), earlier);
         }
     }
 
     #[test]
-    fn page_binding_requires_focus_and_unmodified_keys_and_yields_to_ime() {
+    fn timeline_binding_requires_focus_and_exact_modifiers_and_yields_to_ime() {
         let key = DraftKey {
             room: "studio".into(),
             root: None,
@@ -498,26 +527,42 @@ mod tests {
                 text: None,
                 status: text_editor::Status::Focused { is_hovered: false },
             };
-            assert!(page_binding(&press, false, &key, 42).is_some());
-            assert!(page_binding(&press, true, &key, 42).is_none());
+            assert!(timeline_scroll_binding(&press, false, &key, 42).is_some());
+            assert!(timeline_scroll_binding(&press, true, &key, 42).is_none());
+            let primary = super::super::shortcuts::primary(false);
+            press.modifiers = primary;
+            assert_eq!(
+                matches!(
+                    timeline_scroll_binding(&press, false, &key, 42),
+                    Some(text_editor::Binding::Custom(Message::ScrollConversation {
+                        scroll: TimelineScroll::Newest,
+                        ..
+                    }))
+                ),
+                named == Named::PageDown
+            );
+            assert!(timeline_scroll_binding(&press, true, &key, 42).is_none());
             for modifiers in [
                 Modifiers::SHIFT,
-                Modifiers::CTRL,
                 Modifiers::ALT,
-                Modifiers::LOGO,
+                (Modifiers::CTRL | Modifiers::LOGO) - primary,
+                primary | Modifiers::SHIFT,
+                primary | Modifiers::ALT,
             ] {
                 press.modifiers = modifiers;
-                assert!(page_binding(&press, false, &key, 42).is_none());
+                assert!(timeline_scroll_binding(&press, false, &key, 42).is_none());
             }
             press.modifiers = Modifiers::SHIFT;
             assert!(matches!(
                 editing_binding(press.clone(), false, &key),
                 Some(text_editor::Binding::Select(_))
             ));
-            press.modifiers = Modifiers::empty();
             for status in [text_editor::Status::Active, text_editor::Status::Disabled] {
                 press.status = status;
-                assert!(page_binding(&press, false, &key, 42).is_none());
+                for modifiers in [Modifiers::empty(), primary] {
+                    press.modifiers = modifiers;
+                    assert!(timeline_scroll_binding(&press, false, &key, 42).is_none());
+                }
             }
         }
     }
@@ -576,10 +621,10 @@ mod tests {
                     _ => unreachable!(),
                 }
                 for _ in 0..5 {
-                    let task = app.update(Message::PageConversation {
+                    let task = app.update(Message::ScrollConversation {
                         key: key.clone(),
                         generation,
-                        up: true,
+                        scroll: TimelineScroll::PageUp,
                     });
                     assert_eq!(task.units() > 0, blocked == "none", "{thread} {blocked}");
                 }
@@ -588,10 +633,10 @@ mod tests {
                     if blocked == "none" { 600.0 } else { 0.0 }
                 );
                 for _ in 0..5 {
-                    let _ = app.update(Message::PageConversation {
+                    let _ = app.update(Message::ScrollConversation {
                         key: key.clone(),
                         generation,
-                        up: false,
+                        scroll: TimelineScroll::PageDown,
                     });
                 }
                 assert_eq!(app.saved_scroll(thread), 0.0);
